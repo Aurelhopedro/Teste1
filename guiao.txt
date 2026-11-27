@@ -1,0 +1,25 @@
+Bem-vindos ao último vídeo da série. Hoje vamos juntar tudo o que aprendemos e explorar a interpretação clínica da gasometria, com uma abordagem sistemática.
+
+A interpretação da gasometria segue uma abordagem passo a passo. Primeiro, avaliamos o pH. Depois, o pCO2. Depois, o bicarbonato. Depois, verificamos se há compensação adequada. Depois, calculamos o anion gap. E por fim, avaliamos a oxigenação.
+
+O primeiro passo é determinar se há acidemia ou alcalemia. Acidemia é pH inferior a sete vírgula trinta e cinco. Alcalemia é pH superior a sete vírgula quarenta e cinco. O pH normal não exclui distúrbios mistos.
+
+O segundo passo é identificar o distúrbio primário. Se o pCO2 está alterado na mesma direção do pH, o distúrbio é respiratório. Se o bicarbonato está alterado na mesma direção do pH, o distúrbio é metabólico.
+
+Existem quatro distúrbios primários. Acidose respiratória: pCO2 elevado e pH baixo. Alcalose respiratória: pCO2 baixo e pH elevado. Acidose metabólica: bicarbonato baixo e pH baixo. Alcalose metabólica: bicarbonato elevado e pH elevado.
+
+O terceiro passo é avaliar a compensação. Na acidose respiratória aguda, o bicarbonato sobe um para cada dez de pCO2. Na crónica, sobe quatro para cada dez. Na alcalose respiratória aguda, o bicarbonato desce dois para cada dez de pCO2. Na crónica, desce cinco para cada dez.
+
+Na acidose metabólica, o pCO2 esperado é um vírgula cinco vezes o bicarbonato mais oito, com variação de mais ou menos dois. Se o pCO2 medido estiver fora deste intervalo, há um distúrbio respiratório associado.
+
+Na alcalose metabólica, o pCO2 esperado sobe zero vírgula sete para cada um de bicarbonato. Se o pCO2 medido não corresponder, há um distúrbio respiratório associado.
+
+O quarto passo é calcular o anion gap. Se o anion gap está elevado, a acidose metabólica é por ácidos não medidos, como lactato, cetonas ou ureia. Se o anion gap é normal, a acidose é por perda de bicarbonato, como na diarreia.
+
+O delta gap ajuda a identificar distúrbios mistos. Calcula-se como a diferença entre o anion gap medido e o normal, menos a diferença entre o bicarbonato normal e o medido. Se o delta gap for diferente de zero, há outro distúrbio associado.
+
+O quinto passo é avaliar a oxigenação. O pO2 normal é entre oitenta e cem. A relação pO2 sobre a fração inspirada de oxigénio, ou P/F, normal é superior a quatrocentos. Valores inferiores a trezentos indicam lesão pulmonar.
+
+Um exemplo prático: pH sete vírgula vinte e cinco, pCO2 trinta, bicarbonato doze, sódio cento e quarenta, cloro cem. O pH baixo indica acidemia. O bicarbonato baixo indica acidose metabólica. O pCO2 de trinta é a compensação esperada, pois um vírgula cinco vezes doze mais oito é vinte e seis, com variação até vinte e oito. O anion gap é cento e quarenta menos cem mais doze, que é vinte e oito, portanto elevado. Há acidose metabólica com anion gap elevado, provavelmente por lactato.
+
+A interpretação da gasometria é uma habilidade que se desenvolve com prática. Com esta abordagem sistemática, podes identificar a maioria dos distúrbios ácido-base. Obrigado por acompanhares esta série. Bons estudos!
