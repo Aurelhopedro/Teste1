@@ -31,13 +31,19 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Instalar dependências
+      - name: Instalar dependências de sistema
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg wget
           pip install openai --quiet
 
-      - name: Instalar Piper
+      - name: Cache modelo Piper
+        uses: actions/cache@v4
+        with:
+          path: /tmp/piper-voice
+          key: piper-voice-pt-tugao-medium-v1
+
+      - name: Instalar Piper (binário oficial)
         run: |
           wget -q "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz" -O /tmp/piper.tar.gz
           mkdir -p /tmp/piper-bin
@@ -46,7 +52,7 @@ jobs:
           echo "/tmp/piper-bin" >> $GITHUB_PATH
           /tmp/piper-bin/piper --version
 
-      - name: Descarregar voz Piper pt_PT
+      - name: Descarregar voz Piper
         run: |
           mkdir -p /tmp/piper-voice
           BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_PT/tugao/medium"
@@ -62,13 +68,27 @@ jobs:
           import os, re, pathlib, unicodedata
 
           def limpar(texto):
+              # Normalizar para NFC (forma composta canónica)
               texto = unicodedata.normalize('NFC', texto)
-              sub = {0x0131:'i',0x0130:'I',0x2018:"'",0x2019:"'",
-                     0x201C:'"',0x201D:'"',0x2013:'-',0x2014:'-',0x00AD:''}
-              return ''.join(
-                  sub.get(ord(ch), ch) for ch in texto
-                  if not (unicodedata.category(ch).startswith('C') and ch not in '\n\r\t')
-              )
+              # Substituir caracteres problemáticos por equivalentes ASCII
+              sub = {
+                  0x0131: 'i', 0x0130: 'I',
+                  0x2018: "'", 0x2019: "'",
+                  0x201C: '"', 0x201D: '"',
+                  0x2013: '-', 0x2014: '-',
+                  0x00AD: '',   # soft hyphen
+                  0x00A0: ' ',  # non-breaking space
+              }
+              resultado = []
+              for ch in texto:
+                  cp = ord(ch)
+                  if cp in sub:
+                      resultado.append(sub[cp])
+                  elif unicodedata.category(ch).startswith('C') and ch not in '\n\r\t':
+                      pass  # ignorar caracteres de controlo
+                  else:
+                      resultado.append(ch)
+              return ''.join(resultado)
 
           text = limpar(os.environ['GUIAO'])
           scenes = [s.strip() for s in re.split(r'\n\s*\n', text) if s.strip()]
@@ -133,7 +153,6 @@ jobs:
                       ]
                   )
                   html = resp.choices[0].message.content.strip()
-                  # Limpar markdown se vier
                   if html.startswith("```"):
                       html = '\n'.join(html.split('\n')[1:])
                   if html.endswith("```"):
@@ -154,23 +173,84 @@ jobs:
           print('Todos os visuais gerados.')
           EOF
 
-      - name: Sintetizar áudio (Piper pt_PT)
+      - name: Sintetizar áudio por cena (Piper)
         run: |
-          for f in scenes/scene_*.txt; do
-            echo "Sintetizar: $f"
-            piper --model /tmp/piper-voice/voice.onnx \
-                  --config /tmp/piper-voice/voice.onnx.json \
-                  --output_file "${f%.txt}.wav" < "$f"
-          done
-          ls -lh scenes/*.wav
+          python3 - <<'EOF'
+          import pathlib, subprocess, unicodedata, sys
 
-      - name: Instalar Playwright
+          MODEL = "/tmp/piper-voice/voice.onnx"
+          CONFIG = "/tmp/piper-voice/voice.onnx.json"
+
+          def sanitizar_para_piper(texto):
+              """
+              Garante NFC e remove/substitui tudo o que o Piper nao consegue mapear
+              para um único codepoint de fonema.
+              """
+              texto = unicodedata.normalize('NFC', texto)
+              sub = {
+                  0x0131: 'i',  0x0130: 'I',
+                  0x2018: "'",  0x2019: "'",
+                  0x201A: "'",  0x201B: "'",
+                  0x201C: '"',  0x201D: '"',
+                  0x201E: '"',  0x201F: '"',
+                  0x2013: '-',  0x2014: '-',  0x2015: '-',
+                  0x00AD: '',   0x00A0: ' ',
+                  0x2026: '...', 0x2022: '-',
+              }
+              resultado = []
+              for ch in texto:
+                  cp = ord(ch)
+                  if cp in sub:
+                      resultado.append(sub[cp])
+                  elif unicodedata.category(ch).startswith('C') and ch not in '\n\r\t':
+                      pass
+                  elif cp > 0xFFFF:
+                      # Emoji ou caracteres fora do BMP — ignorar
+                      pass
+                  else:
+                      resultado.append(ch)
+              return ''.join(resultado)
+
+          cenas = sorted(pathlib.Path('scenes').glob('scene_*.txt'))
+          erros = []
+
+          for cena in cenas:
+              texto_original = cena.read_text(encoding='utf-8')
+              texto_limpo = sanitizar_para_piper(texto_original)
+              wav = cena.with_suffix('.wav')
+
+              print(f"Sintetizar: {cena.name}")
+              try:
+                  resultado = subprocess.run(
+                      ["piper", "--model", MODEL, "--config", CONFIG,
+                       "--output_file", str(wav)],
+                      input=texto_limpo.encode('utf-8'),
+                      capture_output=True,
+                      timeout=120
+                  )
+                  if resultado.returncode != 0:
+                      print(f"  ERRO (código {resultado.returncode}):", resultado.stderr.decode(), file=sys.stderr)
+                      erros.append(cena.name)
+                  else:
+                      print(f"  OK: {wav.name} ({wav.stat().st_size} bytes)")
+              except subprocess.TimeoutExpired:
+                  print(f"  TIMEOUT: {cena.name}", file=sys.stderr)
+                  erros.append(cena.name)
+
+          if erros:
+              print(f"\nFalharam {len(erros)} cenas: {erros}", file=sys.stderr)
+              sys.exit(1)
+          else:
+              print(f"\nTodas as {len(cenas)} cenas sintetizadas com sucesso.")
+          EOF
+
+      - name: Instalar Playwright + Chromium
         run: |
           npm init -y >/dev/null
           npm install playwright
           npx playwright install --with-deps chromium
 
-      - name: Renderizar slides HTML → PNG
+      - name: Renderizar uma imagem por cena (HTML/CSS)
         run: |
           cat > render.js <<'JSEOF'
           const { chromium } = require('playwright');
@@ -199,7 +279,7 @@ jobs:
           node render.js
           ls -lh scenes/*.png
 
-      - name: Gerar concat.txt
+      - name: Medir durações e gerar lista FFmpeg
         run: |
           python3 - <<'EOF'
           import subprocess, pathlib
@@ -233,7 +313,7 @@ jobs:
           ffprobe -v error -show_entries format=duration \
             -of default=noprint_wrappers=1:nokey=1 narration.wav
 
-      - name: Montar vídeo final
+      - name: Montar video final com FFmpeg
         run: |
           ffmpeg -y \
             -f concat -safe 0 -i concat.txt \
@@ -243,9 +323,13 @@ jobs:
             final.mp4
           ls -lh final.mp4
 
-      - name: Upload do vídeo
+      - name: Upload do video
         uses: actions/upload-artifact@v4
         with:
           name: video-final
           path: final.mp4
           retention-days: 14
+
+      - name: Post Cache modelo Piper
+        if: always()
+        run: echo "Cache piper OK"
