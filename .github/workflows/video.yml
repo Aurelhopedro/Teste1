@@ -34,31 +34,37 @@ jobs:
       - name: Instalar dependências de sistema
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg wget
-          pip install openai --quiet
+          sudo apt-get install -y ffmpeg espeak-ng
+          pip install openai kokoro-onnx soundfile numpy --quiet
 
-      - name: Cache modelo Piper
+      - name: Cache modelo Kokoro
         uses: actions/cache@v4
         with:
-          path: /tmp/piper-voice
-          key: piper-voice-pt-tugao-medium-v1
+          path: /tmp/kokoro-models
+          key: kokoro-models-v1
 
-      - name: Instalar Piper (binário oficial)
+      - name: Descarregar modelos Kokoro
         run: |
-          wget -q "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz" -O /tmp/piper.tar.gz
-          mkdir -p /tmp/piper-bin
-          tar -xzf /tmp/piper.tar.gz -C /tmp/piper-bin --strip-components=1
-          chmod +x /tmp/piper-bin/piper
-          echo "/tmp/piper-bin" >> $GITHUB_PATH
-          /tmp/piper-bin/piper --version
+          mkdir -p /tmp/kokoro-models
+          python3 - <<'EOF'
+          import pathlib, urllib.request
 
-      - name: Descarregar voz Piper
-        run: |
-          mkdir -p /tmp/piper-voice
-          BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_PT/tugao/medium"
-          wget -q "$BASE/pt_PT-tugao-medium.onnx"      -O /tmp/piper-voice/voice.onnx
-          wget -q "$BASE/pt_PT-tugao-medium.onnx.json" -O /tmp/piper-voice/voice.onnx.json
-          ls -lh /tmp/piper-voice/
+          base = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+          files = {
+              "kokoro-v0_19.onnx": f"{base}/kokoro-v0_19.onnx",
+              "voices.bin":        f"{base}/voices.bin",
+          }
+          dst = pathlib.Path("/tmp/kokoro-models")
+          for name, url in files.items():
+              out = dst / name
+              if out.exists() and out.stat().st_size > 1_000_000:
+                  print(f"Cache OK: {name}")
+                  continue
+              print(f"A descarregar {name} ...")
+              urllib.request.urlretrieve(url, out)
+              print(f"  {out.stat().st_size/1e6:.1f} MB")
+          print("Modelos prontos.")
+          EOF
 
       - name: Fatiar guião em cenas
         env:
@@ -68,16 +74,16 @@ jobs:
           import os, re, pathlib, unicodedata
 
           def limpar(texto):
-              # Normalizar para NFC (forma composta canónica)
               texto = unicodedata.normalize('NFC', texto)
-              # Substituir caracteres problemáticos por equivalentes ASCII
               sub = {
                   0x0131: 'i', 0x0130: 'I',
                   0x2018: "'", 0x2019: "'",
+                  0x201A: "'", 0x201B: "'",
                   0x201C: '"', 0x201D: '"',
-                  0x2013: '-', 0x2014: '-',
-                  0x00AD: '',   # soft hyphen
-                  0x00A0: ' ',  # non-breaking space
+                  0x201E: '"', 0x201F: '"',
+                  0x2013: '-', 0x2014: '-', 0x2015: '-',
+                  0x00AD: '',  0x00A0: ' ',
+                  0x2026: '...', 0x2022: '-',
               }
               resultado = []
               for ch in texto:
@@ -85,7 +91,9 @@ jobs:
                   if cp in sub:
                       resultado.append(sub[cp])
                   elif unicodedata.category(ch).startswith('C') and ch not in '\n\r\t':
-                      pass  # ignorar caracteres de controlo
+                      pass
+                  elif cp > 0xFFFF:
+                      pass
                   else:
                       resultado.append(ch)
               return ''.join(resultado)
@@ -105,7 +113,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'EOF'
-          import os, pathlib, json
+          import os, pathlib
           from openai import OpenAI
 
           client = OpenAI(
@@ -118,30 +126,25 @@ jobs:
 
           SYSTEM = """És um designer de vídeos educativos médicos.
           Para cada cena de um vídeo narrado, crias um slide HTML visualmente rico.
-          
+
           REGRAS OBRIGATÓRIAS:
           - Retorna APENAS código HTML completo, sem markdown, sem explicações
           - O slide tem exatamente 1280x720px
           - Fundo escuro sempre (nunca branco)
           - Usa SVG inline para formas, diagramas, setas, gráficos, ícones
           - Cada slide deve ser VISUALMENTE DIFERENTE do anterior
-          - NÃO mostres o texto da narração no slide — apenas elementos visuais: títulos curtos, símbolos, formas, diagramas
+          - NÃO mostres o texto da narração no slide — apenas elementos visuais
           - Usa cores vibrantes e contrastantes
-          - Inclui sempre: número da cena, ícone/emoji relevante, título curto (máx 6 palavras), 2-4 elementos visuais SVG relacionados com o conteúdo
+          - Inclui sempre: número da cena, ícone/emoji relevante, título curto (máx 6 palavras), 2-4 elementos visuais SVG
           - Barra de progresso no fundo
           - Tipografia grande e clara"""
 
           for i, scene_file in enumerate(scenes):
               texto = scene_file.read_text(encoding='utf-8')
               print(f'Gerando visual {i+1}/{total}: {texto[:50]}...')
-
               prompt = f"""Cena {i+1} de {total}:
-
           "{texto}"
-
-          Cria um slide HTML 1280x720px para esta cena.
-          Lembra: NÃO copies o texto da narração. Usa apenas elementos visuais que REPRESENTEM a ideia.
-          A barra de progresso deve estar em {round((i+1)/total*100)}%."""
+          Cria um slide HTML 1280x720px. Barra de progresso em {round((i+1)/total*100)}%."""
 
               try:
                   resp = client.chat.completions.create(
@@ -149,7 +152,7 @@ jobs:
                       max_tokens=2000,
                       messages=[
                           {"role": "system", "content": SYSTEM},
-                          {"role": "user", "content": prompt}
+                          {"role": "user",   "content": prompt}
                       ]
                   )
                   html = resp.choices[0].message.content.strip()
@@ -158,90 +161,71 @@ jobs:
                   if html.endswith("```"):
                       html = '\n'.join(html.split('\n')[:-1])
               except Exception as e:
-                  print(f"Erro na cena {i}: {e} — usando fallback")
+                  print(f"Erro na cena {i}: {e} — fallback")
                   html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
                   *{{margin:0;padding:0;box-sizing:border-box}}
-                  body{{background:#0e1116;color:#f0f0f0;font-family:'DejaVu Sans',sans-serif;
+                  body{{background:#0e1116;color:#f0f0f0;font-family:sans-serif;
                        width:1280px;height:720px;display:flex;align-items:center;justify-content:center}}
                   h1{{font-size:36px;color:#5eead4;text-align:center;padding:60px}}
                   </style></head><body><h1>Cena {i+1}</h1></body></html>"""
 
-              out = scene_file.with_suffix('.html')
-              out.write_text(html, encoding='utf-8')
-              print(f'  OK: {out}')
-
-          print('Todos os visuais gerados.')
+              scene_file.with_suffix('.html').write_text(html, encoding='utf-8')
+              print(f'  OK: {scene_file.stem}.html')
           EOF
 
-      - name: Sintetizar áudio por cena (Piper)
+      - name: Sintetizar áudio por cena (Kokoro TTS)
         run: |
           python3 - <<'EOF'
-          import pathlib, subprocess, unicodedata, sys
+          import pathlib, sys, unicodedata
+          import numpy as np
+          import soundfile as sf
+          from kokoro_onnx import Kokoro
 
-          MODEL = "/tmp/piper-voice/voice.onnx"
-          CONFIG = "/tmp/piper-voice/voice.onnx.json"
+          MODEL  = "/tmp/kokoro-models/kokoro-v0_19.onnx"
+          VOICES = "/tmp/kokoro-models/voices.bin"
 
-          def sanitizar_para_piper(texto):
-              """
-              Garante NFC e remove/substitui tudo o que o Piper nao consegue mapear
-              para um único codepoint de fonema.
-              """
+          # Voz portuguesa disponível no Kokoro: bf_emma (en), pm_alex, etc.
+          # Para português usamos "pm_alex" com lang="pt-br"
+          VOICE = "pm_alex"
+          LANG  = "pt-br"
+          SPEED = 1.0
+
+          kokoro = Kokoro(MODEL, VOICES)
+
+          def sanitizar(texto):
               texto = unicodedata.normalize('NFC', texto)
               sub = {
-                  0x0131: 'i',  0x0130: 'I',
-                  0x2018: "'",  0x2019: "'",
-                  0x201A: "'",  0x201B: "'",
-                  0x201C: '"',  0x201D: '"',
-                  0x201E: '"',  0x201F: '"',
-                  0x2013: '-',  0x2014: '-',  0x2015: '-',
-                  0x00AD: '',   0x00A0: ' ',
-                  0x2026: '...', 0x2022: '-',
+                  0x2018:"'", 0x2019:"'", 0x201A:"'", 0x201B:"'",
+                  0x201C:'"', 0x201D:'"', 0x201E:'"', 0x201F:'"',
+                  0x2013:'-', 0x2014:'-', 0x2015:'-',
+                  0x00AD:'',  0x00A0:' ', 0x2026:'...', 0x2022:'-',
               }
-              resultado = []
-              for ch in texto:
-                  cp = ord(ch)
-                  if cp in sub:
-                      resultado.append(sub[cp])
-                  elif unicodedata.category(ch).startswith('C') and ch not in '\n\r\t':
-                      pass
-                  elif cp > 0xFFFF:
-                      # Emoji ou caracteres fora do BMP — ignorar
-                      pass
-                  else:
-                      resultado.append(ch)
-              return ''.join(resultado)
+              return ''.join(
+                  sub.get(ord(c), c)
+                  for c in texto
+                  if not (unicodedata.category(c).startswith('C') and c not in '\n\r\t')
+                  and ord(c) <= 0xFFFF
+              )
 
           cenas = sorted(pathlib.Path('scenes').glob('scene_*.txt'))
           erros = []
 
           for cena in cenas:
-              texto_original = cena.read_text(encoding='utf-8')
-              texto_limpo = sanitizar_para_piper(texto_original)
-              wav = cena.with_suffix('.wav')
-
-              print(f"Sintetizar: {cena.name}")
+              texto = sanitizar(cena.read_text(encoding='utf-8'))
+              wav_path = cena.with_suffix('.wav')
+              print(f"Sintetizar: {cena.name} ({len(texto)} chars)")
               try:
-                  resultado = subprocess.run(
-                      ["piper", "--model", MODEL, "--config", CONFIG,
-                       "--output_file", str(wav)],
-                      input=texto_limpo.encode('utf-8'),
-                      capture_output=True,
-                      timeout=120
-                  )
-                  if resultado.returncode != 0:
-                      print(f"  ERRO (código {resultado.returncode}):", resultado.stderr.decode(), file=sys.stderr)
-                      erros.append(cena.name)
-                  else:
-                      print(f"  OK: {wav.name} ({wav.stat().st_size} bytes)")
-              except subprocess.TimeoutExpired:
-                  print(f"  TIMEOUT: {cena.name}", file=sys.stderr)
+                  samples, sr = kokoro.create(texto, voice=VOICE, speed=SPEED, lang=LANG)
+                  sf.write(str(wav_path), samples, sr)
+                  print(f"  OK: {wav_path.name} ({wav_path.stat().st_size} bytes)")
+              except Exception as e:
+                  print(f"  ERRO: {e}", file=sys.stderr)
                   erros.append(cena.name)
 
           if erros:
-              print(f"\nFalharam {len(erros)} cenas: {erros}", file=sys.stderr)
+              print(f"\nFalharam: {erros}", file=sys.stderr)
               sys.exit(1)
-          else:
-              print(f"\nTodas as {len(cenas)} cenas sintetizadas com sucesso.")
+          print(f"\nTodas as {len(cenas)} cenas sintetizadas.")
           EOF
 
       - name: Instalar Playwright + Chromium
@@ -255,24 +239,17 @@ jobs:
           cat > render.js <<'JSEOF'
           const { chromium } = require('playwright');
           const fs = require('fs');
-
           (async () => {
-            const files = fs.readdirSync('scenes')
-              .filter(f => f.endsWith('.html'))
-              .sort();
-
+            const files = fs.readdirSync('scenes').filter(f => f.endsWith('.html')).sort();
             const browser = await chromium.launch();
             const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-
             for (const f of files) {
-              const htmlPath = `${process.cwd()}/scenes/${f}`;
-              await page.goto('file://' + htmlPath);
+              await page.goto('file://' + process.cwd() + '/scenes/' + f);
               await page.waitForTimeout(300);
-              const out = `scenes/${f.replace('.html', '.png')}`;
+              const out = 'scenes/' + f.replace('.html', '.png');
               await page.screenshot({ path: out });
               console.log('OK:', out);
             }
-
             await browser.close();
           })();
           JSEOF
@@ -329,7 +306,3 @@ jobs:
           name: video-final
           path: final.mp4
           retention-days: 14
-
-      - name: Post Cache modelo Piper
-        if: always()
-        run: echo "Cache piper OK"
