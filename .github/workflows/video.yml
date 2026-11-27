@@ -35,34 +35,40 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg espeak-ng
-          pip install openai kokoro-onnx soundfile numpy --quiet
+          pip install openai "kokoro-onnx>=0.4.0" soundfile numpy --quiet
 
-      - name: Cache modelo Kokoro
+      - name: Cache modelos Kokoro
         uses: actions/cache@v4
         with:
           path: /tmp/kokoro-models
-          key: kokoro-models-v1
+          key: kokoro-models-v1.0-final
 
       - name: Descarregar modelos Kokoro
         run: |
           mkdir -p /tmp/kokoro-models
           python3 - <<'EOF'
-          import pathlib, urllib.request
+          import pathlib, urllib.request, sys
 
-          base = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+          BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
           files = {
-              "kokoro-v0_19.onnx": f"{base}/kokoro-v0_19.onnx",
-              "voices.bin":        f"{base}/voices.bin",
+              "kokoro-v1.0.onnx":  f"{BASE}/kokoro-v1.0.onnx",
+              "voices-v1.0.bin":   f"{BASE}/voices-v1.0.bin",
           }
           dst = pathlib.Path("/tmp/kokoro-models")
+
           for name, url in files.items():
               out = dst / name
               if out.exists() and out.stat().st_size > 1_000_000:
-                  print(f"Cache OK: {name}")
+                  print(f"Cache OK: {name} ({out.stat().st_size/1e6:.1f} MB)")
                   continue
               print(f"A descarregar {name} ...")
-              urllib.request.urlretrieve(url, out)
-              print(f"  {out.stat().st_size/1e6:.1f} MB")
+              try:
+                  urllib.request.urlretrieve(url, out)
+                  print(f"  OK: {out.stat().st_size/1e6:.1f} MB")
+              except Exception as e:
+                  print(f"  ERRO: {e}", file=sys.stderr)
+                  sys.exit(1)
+
           print("Modelos prontos.")
           EOF
 
@@ -76,27 +82,17 @@ jobs:
           def limpar(texto):
               texto = unicodedata.normalize('NFC', texto)
               sub = {
-                  0x0131: 'i', 0x0130: 'I',
-                  0x2018: "'", 0x2019: "'",
-                  0x201A: "'", 0x201B: "'",
-                  0x201C: '"', 0x201D: '"',
-                  0x201E: '"', 0x201F: '"',
-                  0x2013: '-', 0x2014: '-', 0x2015: '-',
-                  0x00AD: '',  0x00A0: ' ',
-                  0x2026: '...', 0x2022: '-',
+                  0x0131:'i', 0x0130:'I',
+                  0x2018:"'", 0x2019:"'", 0x201A:"'", 0x201B:"'",
+                  0x201C:'"', 0x201D:'"', 0x201E:'"', 0x201F:'"',
+                  0x2013:'-', 0x2014:'-', 0x2015:'-',
+                  0x00AD:'',  0x00A0:' ', 0x2026:'...', 0x2022:'-',
               }
-              resultado = []
-              for ch in texto:
-                  cp = ord(ch)
-                  if cp in sub:
-                      resultado.append(sub[cp])
-                  elif unicodedata.category(ch).startswith('C') and ch not in '\n\r\t':
-                      pass
-                  elif cp > 0xFFFF:
-                      pass
-                  else:
-                      resultado.append(ch)
-              return ''.join(resultado)
+              return ''.join(
+                  sub.get(ord(c), c) for c in texto
+                  if not (unicodedata.category(c).startswith('C') and c not in '\n\r\t')
+                  and ord(c) <= 0xFFFF
+              )
 
           text = limpar(os.environ['GUIAO'])
           scenes = [s.strip() for s in re.split(r'\n\s*\n', text) if s.strip()]
@@ -181,14 +177,11 @@ jobs:
           import soundfile as sf
           from kokoro_onnx import Kokoro
 
-          MODEL  = "/tmp/kokoro-models/kokoro-v0_19.onnx"
-          VOICES = "/tmp/kokoro-models/voices.bin"
-
-          # Voz portuguesa disponível no Kokoro: bf_emma (en), pm_alex, etc.
-          # Para português usamos "pm_alex" com lang="pt-br"
-          VOICE = "pm_alex"
-          LANG  = "pt-br"
-          SPEED = 1.0
+          MODEL  = "/tmp/kokoro-models/kokoro-v1.0.onnx"
+          VOICES = "/tmp/kokoro-models/voices-v1.0.bin"
+          VOICE  = "pm_alex"   # voz masculina pt-br disponível no Kokoro v1.0
+          LANG   = "pt-br"
+          SPEED  = 1.0
 
           kokoro = Kokoro(MODEL, VOICES)
 
@@ -201,8 +194,7 @@ jobs:
                   0x00AD:'',  0x00A0:' ', 0x2026:'...', 0x2022:'-',
               }
               return ''.join(
-                  sub.get(ord(c), c)
-                  for c in texto
+                  sub.get(ord(c), c) for c in texto
                   if not (unicodedata.category(c).startswith('C') and c not in '\n\r\t')
                   and ord(c) <= 0xFFFF
               )
