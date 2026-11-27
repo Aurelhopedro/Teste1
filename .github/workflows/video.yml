@@ -8,6 +8,10 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+  models: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,6 +35,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg wget
+          pip install openai --quiet
 
       - name: Instalar Piper
         run: |
@@ -49,12 +54,12 @@ jobs:
           wget -q "$BASE/pt_PT-tugao-medium.onnx.json" -O /tmp/piper-voice/voice.onnx.json
           ls -lh /tmp/piper-voice/
 
-      - name: Fatiar guião e analisar cenas
+      - name: Fatiar guião em cenas
         env:
           GUIAO: ${{ github.event.inputs.guiao }}
         run: |
           python3 - <<'EOF'
-          import os, re, json, pathlib, unicodedata
+          import os, re, pathlib, unicodedata
 
           def limpar(texto):
               texto = unicodedata.normalize('NFC', texto)
@@ -65,76 +70,88 @@ jobs:
                   if not (unicodedata.category(ch).startswith('C') and ch not in '\n\r\t')
               )
 
-          def detectar_tipo(texto):
-              t = texto.lower()
-              if any(w in t for w in ['exemplo', 'caso', 'prático', 'clínico', 'resultado']):
-                  return 'exemplo'
-              if any(w in t for w in ['fórmula', 'calcula', 'cálculo', 'equação', 'esperado é', 'vezes']):
-                  return 'formula'
-              if any(w in t for w in ['versus', 'comparar', 'diferença', 'distúrbio', 'acidose', 'alcalose',
-                                       'respiratório', 'metabólico', 'quatro', 'dois tipos']):
-                  return 'comparacao'
-              if any(w in t for w in ['passo', 'primeiro', 'segundo', 'terceiro', 'quarto', 'quinto',
-                                       'seguir', 'abordagem', 'sistemática', 'avaliamos']):
-                  return 'passos'
-              if any(w in t for w in ['normal', 'valor', 'entre', 'superior', 'inferior', 'relação']):
-                  return 'valores'
-              return 'intro'
-
-          def extrair_palavras_chave(texto):
-              termos = ['pH','pCO2','bicarbonato','anion gap','delta gap','acidemia','alcalemia',
-                        'acidose','alcalose','compensação','oxigenação','pO2','P/F','lactato',
-                        'respiratório','metabólico','gasometria','sódio','cloro','ureia','cetonas']
-              encontrados = [t for t in termos if t.lower() in texto.lower()]
-              return encontrados[:4]
-
-          def escolher_cores(tipo, idx):
-              paletas = {
-                  'intro':      ('#0a1628', '#5eead4'),
-                  'passos':     ('#0f1923', '#818cf8'),
-                  'comparacao': ('#120a28', '#c084fc'),
-                  'formula':    ('#0a1a10', '#34d399'),
-                  'valores':    ('#1a100a', '#fb923c'),
-                  'exemplo':    ('#0a0f1a', '#60a5fa'),
-              }
-              return paletas.get(tipo, ('#0e1116', '#5eead4'))
-
-          def escolher_icone(tipo, texto):
-              t = texto.lower()
-              if 'ph' in t: return '⚗️'
-              if 'oxigenação' in t or 'po2' in t: return '🫁'
-              if 'lactato' in t or 'exemplo' in t: return '🩺'
-              if 'bicarbonato' in t: return '🧪'
-              if 'anion' in t or 'gap' in t: return '📐'
-              if 'compensação' in t: return '⚖️'
-              if 'gasometria' in t: return '🔬'
-              icones = {'intro':'🎓','passos':'📋','comparacao':'⚡','formula':'🧮',
-                        'valores':'📊','exemplo':'🩺'}
-              return icones.get(tipo, '🔬')
-
           text = limpar(os.environ['GUIAO'])
           scenes = [s.strip() for s in re.split(r'\n\s*\n', text) if s.strip()]
           pathlib.Path('scenes').mkdir(exist_ok=True)
-
-          meta = []
           for i, s in enumerate(scenes):
               pathlib.Path(f'scenes/scene_{i:03d}.txt').write_text(s, encoding='utf-8')
-              tipo = detectar_tipo(s)
-              bg, acc = escolher_cores(tipo, i)
-              palavras = extrair_palavras_chave(s)
-              icone = escolher_icone(tipo, s)
-              # Título: primeiras palavras significativas
-              palavras_titulo = [w for w in s.split() if len(w) > 3][:6]
-              titulo = ' '.join(palavras_titulo)
-              if len(titulo) > 45:
-                  titulo = titulo[:42] + '...'
-              info = {'titulo': titulo, 'icone': icone, 'cor_fundo': bg,
-                      'cor_destaque': acc, 'palavras_chave': palavras, 'tipo': tipo}
-              meta.append(info)
-              print(f'Cena {i:03d} [{tipo}]: {titulo}')
+              print(f'Cena {i:03d}: {s[:60]}')
+          print(f'Total: {len(scenes)} cenas')
+          pathlib.Path('scenes/total.txt').write_text(str(len(scenes)))
+          EOF
 
-          pathlib.Path('scenes/meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-          print(f'\nTotal: {len(scenes)} cenas')
+      - name: Gerar HTML visual por cena (GitHub Models)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'EOF'
+          import os, pathlib, json
+          from openai import OpenAI
+
+          client = OpenAI(
+              base_url="https://models.github.ai/inference",
+              api_key=os.environ["GITHUB_TOKEN"],
+          )
+
+          scenes = sorted(pathlib.Path('scenes').glob('scene_*.txt'))
+          total = len(scenes)
+
+          SYSTEM = """És um designer de vídeos educativos médicos.
+          Para cada cena de um vídeo narrado, crias um slide HTML visualmente rico.
+          
+          REGRAS OBRIGATÓRIAS:
+          - Retorna APENAS código HTML completo, sem markdown, sem explicações
+          - O slide tem exatamente 1280x720px
+          - Fundo escuro sempre (nunca branco)
+          - Usa SVG inline para formas, diagramas, setas, gráficos, ícones
+          - Cada slide deve ser VISUALMENTE DIFERENTE do anterior
+          - NÃO mostres o texto da narração no slide — apenas elementos visuais: títulos curtos, símbolos, formas, diagramas
+          - Usa cores vibrantes e contrastantes
+          - Inclui sempre: número da cena, ícone/emoji relevante, título curto (máx 6 palavras), 2-4 elementos visuais SVG relacionados com o conteúdo
+          - Barra de progresso no fundo
+          - Tipografia grande e clara"""
+
+          for i, scene_file in enumerate(scenes):
+              texto = scene_file.read_text(encoding='utf-8')
+              print(f'Gerando visual {i+1}/{total}: {texto[:50]}...')
+
+              prompt = f"""Cena {i+1} de {total}:
+
+          "{texto}"
+
+          Cria um slide HTML 1280x720px para esta cena.
+          Lembra: NÃO copies o texto da narração. Usa apenas elementos visuais que REPRESENTEM a ideia.
+          A barra de progresso deve estar em {round((i+1)/total*100)}%."""
+
+              try:
+                  resp = client.chat.completions.create(
+                      model="openai/gpt-4o-mini",
+                      max_tokens=2000,
+                      messages=[
+                          {"role": "system", "content": SYSTEM},
+                          {"role": "user", "content": prompt}
+                      ]
+                  )
+                  html = resp.choices[0].message.content.strip()
+                  # Limpar markdown se vier
+                  if html.startswith("```"):
+                      html = '\n'.join(html.split('\n')[1:])
+                  if html.endswith("```"):
+                      html = '\n'.join(html.split('\n')[:-1])
+              except Exception as e:
+                  print(f"Erro na cena {i}: {e} — usando fallback")
+                  html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
+                  *{{margin:0;padding:0;box-sizing:border-box}}
+                  body{{background:#0e1116;color:#f0f0f0;font-family:'DejaVu Sans',sans-serif;
+                       width:1280px;height:720px;display:flex;align-items:center;justify-content:center}}
+                  h1{{font-size:36px;color:#5eead4;text-align:center;padding:60px}}
+                  </style></head><body><h1>Cena {i+1}</h1></body></html>"""
+
+              out = scene_file.with_suffix('.html')
+              out.write_text(html, encoding='utf-8')
+              print(f'  OK: {out}')
+
+          print('Todos os visuais gerados.')
           EOF
 
       - name: Sintetizar áudio (Piper pt_PT)
@@ -153,144 +170,29 @@ jobs:
           npm install playwright
           npx playwright install --with-deps chromium
 
-      - name: Renderizar slides visuais
+      - name: Renderizar slides HTML → PNG
         run: |
           cat > render.js <<'JSEOF'
           const { chromium } = require('playwright');
           const fs = require('fs');
 
-          const meta = JSON.parse(fs.readFileSync('scenes/meta.json', 'utf8'));
-          const files = fs.readdirSync('scenes').filter(f => f.endsWith('.txt')).sort();
-          const total = files.length;
-
-          function svgPorTipo(tipo, acc) {
-            if (tipo === 'passos') return `
-              <svg viewBox="0 0 700 180" xmlns="http://www.w3.org/2000/svg" class="deco">
-                ${[1,2,3,4,5].map((n,i) => `
-                  <circle cx="${80+i*130}" cy="90" r="36" fill="${acc}" opacity="${0.15+i*0.04}" stroke="${acc}" stroke-width="2.5"/>
-                  <text x="${80+i*130}" y="97" text-anchor="middle" font-size="28" font-weight="bold" fill="${acc}">${n}</text>
-                  ${i<4 ? `<line x1="${116+i*130}" y1="90" x2="${174+i*130}" y2="90" stroke="${acc}" stroke-width="3" opacity="0.5" marker-end="url(#arr)"/>` : ''}
-                `).join('')}
-                <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
-                  <path d="M0,0 L6,3 L0,6" fill="none" stroke="${acc}" stroke-width="1.5"/>
-                </marker></defs>
-              </svg>`;
-
-            if (tipo === 'comparacao') return `
-              <svg viewBox="0 0 700 200" xmlns="http://www.w3.org/2000/svg" class="deco">
-                <rect x="20" y="20" width="290" height="160" rx="16" fill="${acc}" opacity="0.1" stroke="${acc}" stroke-width="2"/>
-                <rect x="390" y="20" width="290" height="160" rx="16" fill="#f472b6" opacity="0.1" stroke="#f472b6" stroke-width="2"/>
-                <text x="165" y="85" text-anchor="middle" font-size="48" fill="${acc}">↑</text>
-                <text x="535" y="85" text-anchor="middle" font-size="48" fill="#f472b6">↓</text>
-                <text x="165" y="130" text-anchor="middle" font-size="20" fill="${acc}" opacity="0.8">pH alto</text>
-                <text x="535" y="130" text-anchor="middle" font-size="20" fill="#f472b6" opacity="0.8">pH baixo</text>
-                <line x1="350" y1="10" x2="350" y2="190" stroke="white" stroke-width="1.5" stroke-dasharray="8,5" opacity="0.25"/>
-                <text x="350" y="115" text-anchor="middle" font-size="28" fill="white" opacity="0.4">VS</text>
-              </svg>`;
-
-            if (tipo === 'formula') return `
-              <svg viewBox="0 0 700 160" xmlns="http://www.w3.org/2000/svg" class="deco">
-                <rect x="30" y="20" width="640" height="120" rx="14" fill="${acc}" opacity="0.08" stroke="${acc}" stroke-width="2" stroke-dasharray="8,4"/>
-                <text x="350" y="80" text-anchor="middle" font-family="monospace" font-size="30" fill="${acc}" opacity="0.9">pCO₂ = 1.5 × HCO₃⁻ + 8 (±2)</text>
-                <text x="350" y="118" text-anchor="middle" font-size="18" fill="${acc}" opacity="0.5">Fórmula de Winters</text>
-              </svg>`;
-
-            if (tipo === 'exemplo') return `
-              <svg viewBox="0 0 700 180" xmlns="http://www.w3.org/2000/svg" class="deco">
-                <rect x="20" y="10" width="660" height="160" rx="16" fill="none" stroke="${acc}" stroke-width="2" stroke-dasharray="12,6" opacity="0.6"/>
-                <text x="50" y="55" font-size="20" fill="${acc}" opacity="0.7" font-weight="600">📋 CASO CLÍNICO</text>
-                <line x1="40" y1="68" x2="660" y2="68" stroke="${acc}" stroke-width="1" opacity="0.3"/>
-                <circle cx="60" cy="110" r="8" fill="${acc}" opacity="0.6"/>
-                <circle cx="60" cy="140" r="8" fill="${acc}" opacity="0.4"/>
-                <rect x="80" y="96" width="300" height="16" rx="4" fill="${acc}" opacity="0.15"/>
-                <rect x="80" y="126" width="220" height="16" rx="4" fill="${acc}" opacity="0.1"/>
-              </svg>`;
-
-            if (tipo === 'valores') return `
-              <svg viewBox="0 0 700 180" xmlns="http://www.w3.org/2000/svg" class="deco">
-                ${[
-                  {label:'pH', min:35, max:45, val:40, unit:'×0.01'},
-                  {label:'pCO₂', min:35, max:45, val:40, unit:'mmHg'},
-                  {label:'HCO₃⁻', min:22, max:26, val:24, unit:'mEq/L'},
-                ].map((item, i) => `
-                  <text x="30" y="${40+i*52}" font-size="17" fill="${acc}" opacity="0.9" font-weight="600">${item.label}</text>
-                  <rect x="120" y="${22+i*52}" width="460" height="22" rx="6" fill="white" opacity="0.07"/>
-                  <rect x="120" y="${22+i*52}" width="230" height="22" rx="6" fill="${acc}" opacity="0.4"/>
-                  <text x="596" y="${40+i*52}" font-size="15" fill="${acc}" opacity="0.6">${item.unit}</text>
-                `).join('')}
-              </svg>`;
-
-            // intro / default — onda + círculos decorativos
-            return `
-              <svg viewBox="0 0 700 180" xmlns="http://www.w3.org/2000/svg" class="deco">
-                <circle cx="90" cy="90" r="70" fill="${acc}" opacity="0.06" stroke="${acc}" stroke-width="1.5"/>
-                <circle cx="610" cy="90" r="55" fill="${acc}" opacity="0.06" stroke="${acc}" stroke-width="1.5"/>
-                <path d="M0,90 Q175,20 350,90 T700,90" fill="none" stroke="${acc}" stroke-width="3" opacity="0.35"/>
-                <path d="M0,120 Q175,50 350,120 T700,120" fill="none" stroke="${acc}" stroke-width="1.5" opacity="0.18"/>
-              </svg>`;
-          }
-
           (async () => {
+            const files = fs.readdirSync('scenes')
+              .filter(f => f.endsWith('.html'))
+              .sort();
+
             const browser = await chromium.launch();
             const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
 
-            for (let i = 0; i < files.length; i++) {
-              const f = files[i];
-              const m = meta[i] || {};
-              const bg  = m.cor_fundo    || '#0e1116';
-              const acc = m.cor_destaque || '#5eead4';
-              const tipo = m.tipo || 'intro';
-              const kws = (m.palavras_chave || []).slice(0, 4);
-              const icone = m.icone || '🔬';
-              const titulo = m.titulo || '';
-              const progPct = Math.round((i + 1) / total * 100);
-
-              const kwHTML = kws.map(k =>
-                `<span class="kw" style="border-color:${acc};color:${acc}">${k}</span>`
-              ).join('');
-
-              const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-                *{box-sizing:border-box;margin:0;padding:0}
-                body{background:${bg};color:#f0f0f0;font-family:'DejaVu Sans',sans-serif;
-                     width:1280px;height:720px;overflow:hidden;position:relative}
-                .header{position:absolute;top:0;left:0;right:0;height:64px;
-                        background:rgba(255,255,255,0.03);border-bottom:1px solid rgba(255,255,255,0.08);
-                        display:flex;align-items:center;padding:0 40px;justify-content:space-between}
-                .num{font-size:14px;color:${acc};letter-spacing:3px;font-weight:700;opacity:0.8}
-                .icone{font-size:36px}
-                .titulo{position:absolute;top:80px;left:0;right:0;text-align:center;
-                        font-size:30px;font-weight:700;color:${acc};padding:0 80px;
-                        text-transform:uppercase;letter-spacing:1.5px;line-height:1.3}
-                .deco{position:absolute;left:50%;transform:translateX(-50%);
-                      bottom:140px;width:700px}
-                .kws{position:absolute;bottom:60px;left:0;right:0;
-                     display:flex;justify-content:center;gap:14px;flex-wrap:wrap;padding:0 60px}
-                .kw{border:1.5px solid;border-radius:20px;padding:5px 16px;
-                    font-size:17px;font-weight:600;background:rgba(255,255,255,0.05);
-                    white-space:nowrap}
-                .progressbar{position:absolute;bottom:0;left:0;right:0;height:5px;
-                             background:rgba(255,255,255,0.08)}
-                .progress{height:100%;width:${progPct}%;
-                          background:linear-gradient(90deg,${acc},#818cf8)}
-              </style></head><body>
-                <div class="header">
-                  <div class="num">CENA ${String(i+1).padStart(2,'0')} / ${total}</div>
-                  <div class="icone">${icone}</div>
-                </div>
-                <div class="titulo">${titulo}</div>
-                ${svgPorTipo(tipo, acc)}
-                <div class="kws">${kwHTML}</div>
-                <div class="progressbar"><div class="progress"></div></div>
-              </body></html>`;
-
-              const htmlPath = `/tmp/slide_${i}.html`;
-              fs.writeFileSync(htmlPath, html);
+            for (const f of files) {
+              const htmlPath = `${process.cwd()}/scenes/${f}`;
               await page.goto('file://' + htmlPath);
-              await page.waitForTimeout(100);
-              const out = 'scenes/' + f.replace('.txt', '.png');
+              await page.waitForTimeout(300);
+              const out = `scenes/${f.replace('.html', '.png')}`;
               await page.screenshot({ path: out });
-              console.log(`Slide ${i+1}/${total} OK [${tipo}]: ${titulo}`);
+              console.log('OK:', out);
             }
+
             await browser.close();
           })();
           JSEOF
@@ -317,6 +219,7 @@ jobs:
           lines.append(f"file 'scenes/{wavs[-1].with_suffix('.png').name}'")
           pathlib.Path('concat.txt').write_text('\n'.join(lines))
           print(f'Total: {total:.1f}s')
+          print(pathlib.Path('concat.txt').read_text())
           EOF
 
       - name: Montar áudio contínuo
@@ -327,6 +230,8 @@ jobs:
           open('audio_concat.txt','w').writelines(f\"file '{w.resolve()}'\n\" for w in wavs)
           "
           ffmpeg -y -f concat -safe 0 -i audio_concat.txt -c copy narration.wav
+          ffprobe -v error -show_entries format=duration \
+            -of default=noprint_wrappers=1:nokey=1 narration.wav
 
       - name: Montar vídeo final
         run: |
