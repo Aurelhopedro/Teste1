@@ -1,0 +1,220 @@
+name: Gerar vídeo (Remotion - Premium)
+
+on:
+  workflow_dispatch:
+    inputs:
+      guiao:
+        description: 'Guião (um parágrafo por cena, linha em branco entre eles)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  models: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar dependências sistema
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg wget chromium-browser
+          pip install openai --quiet
+
+      - name: Instalar Piper
+        run: |
+          wget -q "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz" -O /tmp/piper.tar.gz
+          mkdir -p /tmp/piper-bin
+          tar -xzf /tmp/piper.tar.gz -C /tmp/piper-bin --strip-components=1
+          chmod +x /tmp/piper-bin/piper
+          echo "/tmp/piper-bin" >> $GITHUB_PATH
+
+      - name: Descarregar voz Piper pt_PT
+        run: |
+          mkdir -p /tmp/piper-voice
+          BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_PT/tugao/medium"
+          wget -q "$BASE/pt_PT-tugao-medium.onnx"      -O /tmp/piper-voice/voice.onnx
+          wget -q "$BASE/pt_PT-tugao-medium.onnx.json" -O /tmp/piper-voice/voice.onnx.json
+
+      - name: Fatiar guião + análise com GitHub Models
+        env:
+          GUIAO: ${{ github.event.inputs.guiao }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, json, pathlib, unicodedata
+          from openai import OpenAI
+
+          def limpar(texto):
+              texto = unicodedata.normalize('NFC', texto)
+              sub = {0x0131:'i',0x0130:'I',0x2018:"'",0x2019:"'",
+                     0x201C:'"',0x201D:'"',0x2013:'-',0x2014:'-',0x00AD:''}
+              return ''.join(
+                  sub.get(ord(ch), ch) for ch in texto
+                  if not (unicodedata.category(ch).startswith('C') and ch not in '\n\r\t')
+              )
+
+          client = OpenAI(
+              base_url="https://models.github.ai/inference",
+              api_key=os.environ["GITHUB_TOKEN"],
+          )
+
+          text = limpar(os.environ['GUIAO'])
+          scenes = [s.strip() for s in re.split(r'\n\s*\n', text) if s.strip()]
+          pathlib.Path('scenes').mkdir(exist_ok=True)
+
+          PALETAS = {
+              'intro':      ('#0a1628', '#5eead4'),
+              'passos':     ('#0f1923', '#818cf8'),
+              'comparacao': ('#120a28', '#c084fc'),
+              'formula':    ('#0a1a10', '#34d399'),
+              'valores':    ('#1a100a', '#fb923c'),
+              'exemplo':    ('#0a0f1a', '#60a5fa'),
+              'encerramento': ('#0a1628', '#5eead4'),
+          }
+
+          meta = []
+          for i, s in enumerate(scenes):
+              pathlib.Path(f'scenes/scene_{i:03d}.txt').write_text(s, encoding='utf-8')
+              print(f'Analisando cena {i+1}/{len(scenes)}...')
+              try:
+                  resp = client.chat.completions.create(
+                      model="openai/gpt-4o-mini",
+                      max_tokens=200,
+                      messages=[{
+                          "role": "user",
+                          "content": f"""Analisa esta cena de vídeo educativo médico e responde APENAS com JSON válido:
+"{s}"
+
+{{
+  "titulo": "título curto máx 5 palavras",
+  "icone": "emoji médico/científico único",
+  "tipo": "intro|passos|formula|comparacao|exemplo|valores|encerramento",
+  "palavras_chave": ["termo1", "termo2", "termo3"]
+}}"""
+                      }]
+                  )
+                  info = json.loads(resp.choices[0].message.content.strip().strip('`').replace('json\n',''))
+              except Exception as e:
+                  print(f'  Fallback: {e}')
+                  info = {"titulo": s[:40], "icone": "🔬", "tipo": "intro", "palavras_chave": []}
+
+              tipo = info.get('tipo', 'intro')
+              bg, acc = PALETAS.get(tipo, ('#0e1116', '#5eead4'))
+              info['cor_fundo'] = bg
+              info['cor_acc'] = acc
+              meta.append(info)
+              print(f'  [{tipo}] {info["titulo"]} {info["icone"]}')
+
+          pathlib.Path('scenes/meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2))
+          print(f'\nTotal: {len(scenes)} cenas analisadas')
+          EOF
+
+      - name: Sintetizar áudio (Piper pt_PT)
+        run: |
+          for f in scenes/scene_*.txt; do
+            piper --model /tmp/piper-voice/voice.onnx \
+                  --config /tmp/piper-voice/voice.onnx.json \
+                  --output_file "${f%.txt}.wav" < "$f"
+            echo "OK: ${f%.txt}.wav"
+          done
+          ls -lh scenes/*.wav
+
+      - name: Medir durações dos WAVs
+        run: |
+          python3 - <<'EOF'
+          import subprocess, json, pathlib
+
+          wavs = sorted(pathlib.Path('scenes').glob('scene_*.wav'))
+          meta = json.loads(pathlib.Path('scenes/meta.json').read_text())
+          fps = 30
+
+          for i, wav in enumerate(wavs):
+              dur = float(subprocess.check_output([
+                  'ffprobe','-v','error','-show_entries','format=duration',
+                  '-of','default=noprint_wrappers=1:nokey=1', str(wav)
+              ]).strip())
+              meta[i]['dur_sec'] = dur
+              meta[i]['dur_frames'] = max(30, int(dur * fps) + 15)  # +15 frames de margem
+
+          pathlib.Path('scenes/meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2))
+          total = sum(m['dur_sec'] for m in meta)
+          print(f'Duração total: {total:.1f}s = {int(total//60)}m{int(total%60)}s')
+          EOF
+
+      - name: Instalar Remotion
+        run: |
+          cd remotion
+          npm install --prefer-offline --no-audit --no-fund 2>/dev/null || npm install
+          echo "Remotion instalado"
+
+      - name: Gerar props.json para Remotion
+        run: |
+          python3 - <<'EOF'
+          import json, pathlib
+
+          meta = json.loads(pathlib.Path('scenes/meta.json').read_text())
+          fps = 30
+
+          scenes_props = []
+          for i, m in enumerate(meta):
+              wav_abs = str(pathlib.Path(f'scenes/scene_{i:03d}.wav').resolve())
+              scenes_props.append({
+                  "texto":        "",
+                  "titulo":       m.get('titulo', f'Cena {i+1}'),
+                  "icone":        m.get('icone', '🔬'),
+                  "corFundo":     m.get('cor_fundo', '#0e1116'),
+                  "corAcc":       m.get('cor_acc', '#5eead4'),
+                  "tipo":         m.get('tipo', 'intro'),
+                  "palavrasChave": m.get('palavras_chave', []),
+                  "audioSrc":     wav_abs,
+                  "durFrames":    m.get('dur_frames', 90),
+              })
+
+          total_frames = sum(s['durFrames'] for s in scenes_props)
+          props = {"scenes": scenes_props, "totalFrames": total_frames}
+
+          pathlib.Path('remotion/props.json').write_text(json.dumps(props, ensure_ascii=False, indent=2))
+          print(f'props.json gerado: {len(scenes_props)} cenas, {total_frames} frames ({total_frames//fps}s)')
+          EOF
+
+      - name: Render Remotion → vídeo final
+        run: |
+          cd remotion
+          TOTAL=$(node -e "const p=require('./props.json');console.log(p.totalFrames)")
+          echo "Total frames: $TOTAL"
+          npx remotion render \
+            src/index.tsx \
+            MedVideo \
+            ../final.mp4 \
+            --props=props.json \
+            --frames=0-$((TOTAL-1)) \
+            --concurrency=2 \
+            --image-format=jpeg \
+            --jpeg-quality=85 \
+            --codec=h264 \
+            --crf=22
+          ls -lh ../final.mp4
+
+      - name: Upload do vídeo
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-remotion-premium
+          path: final.mp4
+          retention-days: 14
