@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg espeak-ng
-          pip install openai "kokoro-onnx>=0.4.0" soundfile numpy --quiet
+          pip install "kokoro-onnx>=0.4.0" soundfile numpy --quiet
 
       - name: Cache modelos Kokoro
         uses: actions/cache@v4
@@ -51,8 +51,8 @@ jobs:
 
           BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
           files = {
-              "kokoro-v1.0.onnx":  f"{BASE}/kokoro-v1.0.onnx",
-              "voices-v1.0.bin":   f"{BASE}/voices-v1.0.bin",
+              "kokoro-v1.0.onnx": f"{BASE}/kokoro-v1.0.onnx",
+              "voices-v1.0.bin":  f"{BASE}/voices-v1.0.bin",
           }
           dst = pathlib.Path("/tmp/kokoro-models")
 
@@ -68,7 +68,6 @@ jobs:
               except Exception as e:
                   print(f"  ERRO: {e}", file=sys.stderr)
                   sys.exit(1)
-
           print("Modelos prontos.")
           EOF
 
@@ -104,70 +103,149 @@ jobs:
           pathlib.Path('scenes/total.txt').write_text(str(len(scenes)))
           EOF
 
-      - name: Gerar HTML visual por cena (GitHub Models)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Gerar slides HTML por cena (local)
         run: |
-          python3 - <<'EOF'
-          import os, pathlib
-          from openai import OpenAI
+          python3 - <<'PYEOF'
+          import pathlib, textwrap, html as htmllib
 
-          client = OpenAI(
-              base_url="https://models.github.ai/inference",
-              api_key=os.environ["GITHUB_TOKEN"],
-          )
+          PALETTES = [
+              {"bg": "#0f0c29", "accent": "#a855f7", "accent2": "#ec4899", "text": "#f8f8f8"},
+              {"bg": "#0d1117", "accent": "#22d3ee", "accent2": "#3b82f6", "text": "#f8f8f8"},
+              {"bg": "#1a0a00", "accent": "#f97316", "accent2": "#eab308", "text": "#fff8f0"},
+              {"bg": "#001a0a", "accent": "#22c55e", "accent2": "#06b6d4", "text": "#f0fff4"},
+              {"bg": "#10001a", "accent": "#e879f9", "accent2": "#818cf8", "text": "#fdf4ff"},
+              {"bg": "#1a0010", "accent": "#fb7185", "accent2": "#f43f5e", "text": "#fff1f2"},
+              {"bg": "#001020", "accent": "#38bdf8", "accent2": "#6366f1", "text": "#f0f9ff"},
+              {"bg": "#0a0a00", "accent": "#fbbf24", "accent2": "#84cc16", "text": "#fffde7"},
+          ]
+
+          SHAPES = [
+              # Círculos sobrepostos
+              lambda p: f'''
+                <circle cx="960" cy="200" r="260" fill="{p["accent"]}" opacity="0.18"/>
+                <circle cx="1100" cy="380" r="180" fill="{p["accent2"]}" opacity="0.22"/>
+                <circle cx="880" cy="420" r="120" fill="{p["accent"]}" opacity="0.12"/>
+              ''',
+              # Hexágonos
+              lambda p: f'''
+                <polygon points="1000,80 1120,150 1120,290 1000,360 880,290 880,150"
+                         fill="none" stroke="{p["accent"]}" stroke-width="3" opacity="0.5"/>
+                <polygon points="1050,160 1130,205 1130,295 1050,340 970,295 970,205"
+                         fill="{p["accent2"]}" opacity="0.15"/>
+                <circle cx="1050" cy="250" r="50" fill="{p["accent"]}" opacity="0.3"/>
+              ''',
+              # Triângulos
+              lambda p: f'''
+                <polygon points="960,60 1180,420 740,420"
+                         fill="none" stroke="{p["accent"]}" stroke-width="2" opacity="0.4"/>
+                <polygon points="960,140 1100,380 820,380"
+                         fill="{p["accent2"]}" opacity="0.12"/>
+                <circle cx="960" cy="250" r="60" fill="{p["accent"]}" opacity="0.25"/>
+              ''',
+              # Cruz / plus
+              lambda p: f'''
+                <rect x="930" y="80" width="60" height="340" rx="10"
+                      fill="{p["accent"]}" opacity="0.25"/>
+                <rect x="800" y="210" width="320" height="60" rx="10"
+                      fill="{p["accent2"]}" opacity="0.25"/>
+                <circle cx="960" cy="250" r="80" fill="{p["accent"]}" opacity="0.15"/>
+              ''',
+              # Ondas / arcos
+              lambda p: f'''
+                <path d="M800,150 Q960,50 1120,150 Q960,250 800,150Z"
+                      fill="{p["accent"]}" opacity="0.2"/>
+                <path d="M800,280 Q960,180 1120,280 Q960,380 800,280Z"
+                      fill="{p["accent2"]}" opacity="0.2"/>
+                <circle cx="960" cy="260" r="55" fill="{p["accent"]}" opacity="0.3"/>
+              ''',
+          ]
 
           scenes = sorted(pathlib.Path('scenes').glob('scene_*.txt'))
           total = len(scenes)
 
-          SYSTEM = """És um designer de vídeos educativos médicos.
-          Para cada cena de um vídeo narrado, crias um slide HTML visualmente rico.
-
-          REGRAS OBRIGATÓRIAS:
-          - Retorna APENAS código HTML completo, sem markdown, sem explicações
-          - O slide tem exatamente 1280x720px
-          - Fundo escuro sempre (nunca branco)
-          - Usa SVG inline para formas, diagramas, setas, gráficos, ícones
-          - Cada slide deve ser VISUALMENTE DIFERENTE do anterior
-          - NÃO mostres o texto da narração no slide — apenas elementos visuais
-          - Usa cores vibrantes e contrastantes
-          - Inclui sempre: número da cena, ícone/emoji relevante, título curto (máx 6 palavras), 2-4 elementos visuais SVG
-          - Barra de progresso no fundo
-          - Tipografia grande e clara"""
-
           for i, scene_file in enumerate(scenes):
-              texto = scene_file.read_text(encoding='utf-8')
-              print(f'Gerando visual {i+1}/{total}: {texto[:50]}...')
-              prompt = f"""Cena {i+1} de {total}:
-          "{texto}"
-          Cria um slide HTML 1280x720px. Barra de progresso em {round((i+1)/total*100)}%."""
+              texto = scene_file.read_text(encoding='utf-8').strip()
+              p = PALETTES[i % len(PALETTES)]
+              shape_fn = SHAPES[i % len(SHAPES)]
+              shapes_svg = shape_fn(p)
+              pct = round((i + 1) / total * 100)
 
-              try:
-                  resp = client.chat.completions.create(
-                      model="openai/gpt-4o-mini",
-                      max_tokens=2000,
-                      messages=[
-                          {"role": "system", "content": SYSTEM},
-                          {"role": "user",   "content": prompt}
-                      ]
-                  )
-                  html = resp.choices[0].message.content.strip()
-                  if html.startswith("```"):
-                      html = '\n'.join(html.split('\n')[1:])
-                  if html.endswith("```"):
-                      html = '\n'.join(html.split('\n')[:-1])
-              except Exception as e:
-                  print(f"Erro na cena {i}: {e} — fallback")
-                  html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
-                  *{{margin:0;padding:0;box-sizing:border-box}}
-                  body{{background:#0e1116;color:#f0f0f0;font-family:sans-serif;
-                       width:1280px;height:720px;display:flex;align-items:center;justify-content:center}}
-                  h1{{font-size:36px;color:#5eead4;text-align:center;padding:60px}}
-                  </style></head><body><h1>Cena {i+1}</h1></body></html>"""
+              # Quebrar texto em linhas para o slide (máx 55 chars por linha, máx 4 linhas)
+              palavras = texto.split()
+              linhas = []
+              linha_atual = []
+              for palavra in palavras:
+                  linha_atual.append(palavra)
+                  if len(' '.join(linha_atual)) > 52:
+                      linhas.append(' '.join(linha_atual[:-1]))
+                      linha_atual = [palavra]
+              if linha_atual:
+                  linhas.append(' '.join(linha_atual))
+              linhas = linhas[:4]  # máx 4 linhas visíveis
+
+              linhas_html = ''
+              for j, linha in enumerate(linhas):
+                  y = 460 + j * 46
+                  linhas_html += f'<text x="80" y="{y}" font-size="28" fill="{p["text"]}" opacity="0.9" font-family="Arial,sans-serif">{htmllib.escape(linha)}</text>\n'
+
+              html = f'''<!doctype html>
+          <html><head><meta charset="utf-8">
+          <style>
+            * {{ margin:0; padding:0; box-sizing:border-box; }}
+            body {{ width:1280px; height:720px; overflow:hidden; background:{p["bg"]}; }}
+            svg {{ position:absolute; top:0; left:0; }}
+          </style>
+          </head><body>
+          <svg width="1280" height="720" xmlns="http://www.w3.org/2000/svg">
+
+            <!-- Fundo gradiente -->
+            <defs>
+              <linearGradient id="bg{i}" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" style="stop-color:{p["bg"]};stop-opacity:1"/>
+                <stop offset="100%" style="stop-color:{p["accent"]}22;stop-opacity:1"/>
+              </linearGradient>
+              <linearGradient id="bar{i}" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" style="stop-color:{p["accent"]};stop-opacity:1"/>
+                <stop offset="100%" style="stop-color:{p["accent2"]};stop-opacity:1"/>
+              </linearGradient>
+            </defs>
+            <rect width="1280" height="720" fill="url(#bg{i})"/>
+
+            <!-- Formas decorativas direita -->
+            {shapes_svg}
+
+            <!-- Linha lateral esquerda -->
+            <rect x="40" y="80" width="6" height="420" rx="3"
+                  fill="url(#bar{i})" opacity="0.9"/>
+
+            <!-- Número da cena -->
+            <text x="80" y="130" font-size="18" fill="{p["accent"]}"
+                  font-family="Arial,sans-serif" font-weight="bold" letter-spacing="4">
+              CENA {i+1} / {total}
+            </text>
+
+            <!-- Linha separadora -->
+            <line x1="80" y1="150" x2="680" y2="150"
+                  stroke="{p["accent"]}" stroke-width="1.5" opacity="0.4"/>
+
+            <!-- Texto da cena -->
+            {linhas_html}
+
+            <!-- Barra de progresso -->
+            <rect x="0" y="700" width="1280" height="20" fill="{p["bg"]}"/>
+            <rect x="0" y="700" width="{pct * 1280 // 100}" height="20"
+                  fill="url(#bar{i})" opacity="0.85"/>
+            <text x="{min(pct * 1280 // 100 + 6, 1200)}" y="715"
+                  font-size="13" fill="{p["text"]}" font-family="Arial,sans-serif">{pct}%</text>
+
+          </svg>
+          </body></html>'''
 
               scene_file.with_suffix('.html').write_text(html, encoding='utf-8')
-              print(f'  OK: {scene_file.stem}.html')
-          EOF
+              print(f'  Slide {i+1}/{total}: OK')
+
+          print('Todos os slides gerados localmente.')
+          PYEOF
 
       - name: Sintetizar áudio por cena (Kokoro TTS)
         run: |
@@ -179,7 +257,7 @@ jobs:
 
           MODEL  = "/tmp/kokoro-models/kokoro-v1.0.onnx"
           VOICES = "/tmp/kokoro-models/voices-v1.0.bin"
-          VOICE  = "pm_alex"   # voz masculina pt-br disponível no Kokoro v1.0
+          VOICE  = "pm_alex"
           LANG   = "pt-br"
           SPEED  = 1.0
 
@@ -226,7 +304,7 @@ jobs:
           npm install playwright
           npx playwright install --with-deps chromium
 
-      - name: Renderizar uma imagem por cena (HTML/CSS)
+      - name: Renderizar uma imagem por cena (HTML → PNG)
         run: |
           cat > render.js <<'JSEOF'
           const { chromium } = require('playwright');
@@ -237,7 +315,7 @@ jobs:
             const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
             for (const f of files) {
               await page.goto('file://' + process.cwd() + '/scenes/' + f);
-              await page.waitForTimeout(300);
+              await page.waitForTimeout(500);
               const out = 'scenes/' + f.replace('.html', '.png');
               await page.screenshot({ path: out });
               console.log('OK:', out);
