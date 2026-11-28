@@ -15,13 +15,45 @@ def limpar(texto):
         and ord(c) <= 0xFFFF
     )
 
-text = limpar(os.environ["GUIAO"])
+raw = os.environ["GUIAO"]
+
+# Substituir \n literal (texto "barra n") por newline real
+raw = raw.replace("\\n", "\n")
+
+text = limpar(raw)
+
+# Tentar separar por linha em branco primeiro
 scenes = [s.strip() for s in re.split(r"\n\s*\n", text) if s.strip()]
+
+# Se so ficou 1 cena, tentar separar por frases longas (ponto final + maiuscula)
+if len(scenes) <= 1 and len(text) > 200:
+    # Separar em frases e agrupar de 2 em 2
+    frases = re.split(r'(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÀÂÊÔÃÕ])', text)
+    if len(frases) > 1:
+        # Agrupar frases em blocos de ~150 palavras
+        scenes = []
+        bloco = []
+        contagem = 0
+        for frase in frases:
+            palavras = len(frase.split())
+            bloco.append(frase)
+            contagem += palavras
+            if contagem >= 60:
+                scenes.append(" ".join(bloco))
+                bloco = []
+                contagem = 0
+        if bloco:
+            scenes.append(" ".join(bloco))
+
+# Fallback: texto unico
+if not scenes:
+    scenes = [text.strip()]
+
 pathlib.Path("scenes").mkdir(exist_ok=True)
 
 for i, s in enumerate(scenes):
     pathlib.Path("scenes/scene_{:03d}.txt".format(i)).write_text(s, encoding="utf-8")
-    print("Cena {:03d}: {}".format(i, s[:60]))
+    print("Cena {:03d} ({} palavras): {}".format(i, len(s.split()), s[:60]))
 
 print("Total: {} cenas".format(len(scenes)))
 pathlib.Path("scenes/total.txt").write_text(str(len(scenes)))
