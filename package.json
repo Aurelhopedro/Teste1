@@ -1,0 +1,13 @@
+{
+  "name": "video-cinematico",
+  "version": "1.0.0",
+  "description": "Gerador automatico de videos cinematograficos",
+  "scripts": {
+    "record": "node engine/record.js"
+  },
+  "dependencies": {
+    "playwright": "^1.44.0",
+    "three": "^0.165.0",
+    "gsap": "^3.12.5"
+  }
+}
