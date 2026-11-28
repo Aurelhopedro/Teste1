@@ -3,34 +3,44 @@ const fs = require('fs');
 
 (async () => {
   const files = fs.readdirSync('scenes').filter(f => f.endsWith('.html')).sort();
-  const browser = await chromium.launch();
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 720 },
+
+  const browser = await chromium.launch({
+    args: ['--force-device-scale-factor=1']
   });
 
-  // Injetar CSS para pausar animacoes no momento certo do screenshot
-  await page.addInitScript(() => {
-    // Deixar animacoes correr 1.2s e depois pausar para screenshot limpo
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 720 },
+    deviceScaleFactor: 1,
   });
+
+  const page = await context.newPage();
 
   for (const f of files) {
     const path = 'file://' + process.cwd() + '/scenes/' + f;
     await page.goto(path, { waitUntil: 'networkidle' });
-
-    // Esperar animacoes CSS chegarem ao estado final
     await page.waitForTimeout(1500);
 
-    // Parar todas as animacoes CSS no estado atual
+    // Parar animacoes no estado atual
     await page.evaluate(() => {
       document.querySelectorAll('*').forEach(el => {
         el.style.animationPlayState = 'paused';
       });
+      // Garantir que body nao tem scroll e esta a 1280x720
+      document.body.style.overflow = 'hidden';
+      document.body.style.width = '1280px';
+      document.body.style.height = '720px';
     });
 
     await page.waitForTimeout(100);
 
     const out = 'scenes/' + f.replace('.html', '.png');
-    await page.screenshot({ path: out, fullPage: false });
+
+    // Capturar exatamente o clip 1280x720 — sem barras pretas
+    await page.screenshot({
+      path: out,
+      clip: { x: 0, y: 0, width: 1280, height: 720 },
+    });
+
     console.log('OK:', out);
   }
 
