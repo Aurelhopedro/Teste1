@@ -1,10 +1,10 @@
-name: Gerar vídeo (Remotion - Premium)
+name: Gerar video (Remotion Premium)
 
 on:
   workflow_dispatch:
     inputs:
       guiao:
-        description: 'Guião (um parágrafo por cena, linha em branco entre eles)'
+        description: 'Guiao (um paragrafo por cena, linha em branco entre eles)'
         required: true
         type: string
 
@@ -31,188 +31,366 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Instalar dependências sistema
+      - name: Instalar dependencias de sistema
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg wget chromium-browser
-          pip install openai --quiet
+          sudo apt-get install -y ffmpeg espeak-ng
+          pip install "kokoro-onnx>=0.4.0" soundfile numpy requests --quiet
 
-      - name: Instalar Piper
+      - name: Cache modelos Kokoro
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kokoro-models
+          key: kokoro-models-v1.0-final
+
+      - name: Descarregar modelos Kokoro
         run: |
-          wget -q "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz" -O /tmp/piper.tar.gz
-          mkdir -p /tmp/piper-bin
-          tar -xzf /tmp/piper.tar.gz -C /tmp/piper-bin --strip-components=1
-          chmod +x /tmp/piper-bin/piper
-          echo "/tmp/piper-bin" >> $GITHUB_PATH
+          mkdir -p /tmp/kokoro-models
+          python3 /dev/stdin <<PYEOF
+          import pathlib, urllib.request, sys
+          BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+          files = {
+              "kokoro-v1.0.onnx": BASE + "/kokoro-v1.0.onnx",
+              "voices-v1.0.bin":  BASE + "/voices-v1.0.bin",
+          }
+          dst = pathlib.Path("/tmp/kokoro-models")
+          for name, url in files.items():
+              out = dst / name
+              if out.exists() and out.stat().st_size > 1_000_000:
+                  print("Cache OK: " + name)
+                  continue
+              print("A descarregar " + name + " ...")
+              try:
+                  urllib.request.urlretrieve(url, out)
+                  print("  OK: " + str(round(out.stat().st_size/1e6, 1)) + " MB")
+              except Exception as e:
+                  print("ERRO: " + str(e), file=sys.stderr)
+                  sys.exit(1)
+          print("Modelos prontos.")
+          PYEOF
 
-      - name: Descarregar voz Piper pt_PT
-        run: |
-          mkdir -p /tmp/piper-voice
-          BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_PT/tugao/medium"
-          wget -q "$BASE/pt_PT-tugao-medium.onnx"      -O /tmp/piper-voice/voice.onnx
-          wget -q "$BASE/pt_PT-tugao-medium.onnx.json" -O /tmp/piper-voice/voice.onnx.json
-
-      - name: Fatiar guião + análise com GitHub Models
+      - name: Fatiar guiao em cenas
         env:
           GUIAO: ${{ github.event.inputs.guiao }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 - <<'EOF'
-          import os, re, json, pathlib, unicodedata
-          from openai import OpenAI
-
+          python3 /dev/stdin <<PYEOF
+          import os, re, pathlib, unicodedata
           def limpar(texto):
-              texto = unicodedata.normalize('NFC', texto)
-              sub = {0x0131:'i',0x0130:'I',0x2018:"'",0x2019:"'",
-                     0x201C:'"',0x201D:'"',0x2013:'-',0x2014:'-',0x00AD:''}
-              return ''.join(
-                  sub.get(ord(ch), ch) for ch in texto
-                  if not (unicodedata.category(ch).startswith('C') and ch not in '\n\r\t')
+              texto = unicodedata.normalize("NFC", texto)
+              sub = {
+                  0x0131:"i", 0x0130:"I",
+                  0x2018:"'", 0x2019:"'", 0x201A:"'", 0x201B:"'",
+                  0x201C:'"', 0x201D:'"', 0x201E:'"', 0x201F:'"',
+                  0x2013:"-", 0x2014:"-", 0x2015:"-",
+                  0x00AD:"",  0x00A0:" ", 0x2026:"...", 0x2022:"-",
+              }
+              return "".join(
+                  sub.get(ord(c), c) for c in texto
+                  if not (unicodedata.category(c).startswith("C") and c not in "\n\r\t")
+                  and ord(c) <= 0xFFFF
               )
+          text = limpar(os.environ["GUIAO"])
+          scenes = [s.strip() for s in re.split(r"\n\s*\n", text) if s.strip()]
+          pathlib.Path("scenes").mkdir(exist_ok=True)
+          for i, s in enumerate(scenes):
+              pathlib.Path(f"scenes/scene_{i:03d}.txt").write_text(s, encoding="utf-8")
+              print(f"Cena {i:03d}: {s[:60]}")
+          print(f"Total: {len(scenes)} cenas")
+          pathlib.Path("scenes/total.txt").write_text(str(len(scenes)))
+          PYEOF
 
-          client = OpenAI(
-              base_url="https://models.github.ai/inference",
-              api_key=os.environ["GITHUB_TOKEN"],
-          )
-
-          text = limpar(os.environ['GUIAO'])
-          scenes = [s.strip() for s in re.split(r'\n\s*\n', text) if s.strip()]
-          pathlib.Path('scenes').mkdir(exist_ok=True)
+      - name: Analisar cenas com Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 /dev/stdin <<PYEOF
+          import os, json, pathlib, urllib.request, urllib.error
 
           PALETAS = {
-              'intro':      ('#0a1628', '#5eead4'),
-              'passos':     ('#0f1923', '#818cf8'),
-              'comparacao': ('#120a28', '#c084fc'),
-              'formula':    ('#0a1a10', '#34d399'),
-              'valores':    ('#1a100a', '#fb923c'),
-              'exemplo':    ('#0a0f1a', '#60a5fa'),
-              'encerramento': ('#0a1628', '#5eead4'),
+              "intro":        ["#0a1628", "#5eead4"],
+              "passos":       ["#0f1923", "#818cf8"],
+              "comparacao":   ["#120a28", "#c084fc"],
+              "formula":      ["#0a1a10", "#34d399"],
+              "valores":      ["#1a100a", "#fb923c"],
+              "exemplo":      ["#0a0f1a", "#60a5fa"],
+              "encerramento": ["#0a1628", "#5eead4"],
           }
 
+          api_key = os.environ.get("GEMINI_API_KEY", "")
+          scenes = sorted(pathlib.Path("scenes").glob("scene_*.txt"))
           meta = []
-          for i, s in enumerate(scenes):
-              pathlib.Path(f'scenes/scene_{i:03d}.txt').write_text(s, encoding='utf-8')
-              print(f'Analisando cena {i+1}/{len(scenes)}...')
-              try:
-                  resp = client.chat.completions.create(
-                      model="openai/gpt-4o-mini",
-                      max_tokens=200,
-                      messages=[{
-                          "role": "user",
-                          "content": f"""Analisa esta cena de vídeo educativo médico e responde APENAS com JSON válido:
-"{s}"
 
-{{
-  "titulo": "título curto máx 5 palavras",
-  "icone": "emoji médico/científico único",
-  "tipo": "intro|passos|formula|comparacao|exemplo|valores|encerramento",
-  "palavras_chave": ["termo1", "termo2", "termo3"]
-}}"""
-                      }]
-                  )
-                  info = json.loads(resp.choices[0].message.content.strip().strip('`').replace('json\n',''))
-              except Exception as e:
-                  print(f'  Fallback: {e}')
-                  info = {"titulo": s[:40], "icone": "🔬", "tipo": "intro", "palavras_chave": []}
+          for i, f in enumerate(scenes):
+              texto = f.read_text(encoding="utf-8")
+              info = None
 
-              tipo = info.get('tipo', 'intro')
-              bg, acc = PALETAS.get(tipo, ('#0e1116', '#5eead4'))
-              info['cor_fundo'] = bg
-              info['cor_acc'] = acc
+              if api_key:
+                  try:
+                      prompt = (
+                          "Analisa esta cena de video educativo medico e responde APENAS com JSON valido:\n"
+                          + texto + "\n\n"
+                          + '{"titulo":"titulo curto max 5 palavras",'
+                          + '"icone":"emoji medico cientifico",'
+                          + '"tipo":"intro|passos|formula|comparacao|exemplo|valores|encerramento",'
+                          + '"palavras_chave":["t1","t2","t3"]}'
+                      )
+                      body = json.dumps({
+                          "contents": [{"parts": [{"text": prompt}]}],
+                          "generationConfig": {"maxOutputTokens": 200, "temperature": 0.3}
+                      }).encode("utf-8")
+                      url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + api_key
+                      req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          data = json.loads(resp.read())
+                      raw = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                      raw = raw.strip("`").replace("json\n", "").strip()
+                      info = json.loads(raw)
+                      print(f"Cena {i+1}: [{info.get('tipo','?')}] {info.get('titulo','?')} {info.get('icone','')}")
+                  except Exception as e:
+                      print(f"Gemini falhou cena {i+1}: {e}")
+                      info = None
+              else:
+                  print(f"Sem GEMINI_API_KEY - usando fallback para cena {i+1}")
+
+              if not info:
+                  info = {
+                      "titulo": texto[:40],
+                      "icone": "🔬",
+                      "tipo": "intro",
+                      "palavras_chave": []
+                  }
+
+              tipo = info.get("tipo", "intro")
+              cores = PALETAS.get(tipo, ["#0e1116", "#5eead4"])
+              info["cor_fundo"] = cores[0]
+              info["cor_acc"] = cores[1]
+              info["texto"] = texto
               meta.append(info)
-              print(f'  [{tipo}] {info["titulo"]} {info["icone"]}')
 
-          pathlib.Path('scenes/meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-          print(f'\nTotal: {len(scenes)} cenas analisadas')
-          EOF
+          pathlib.Path("scenes/meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
+          print(f"meta.json gerado: {len(meta)} cenas")
+          PYEOF
 
-      - name: Sintetizar áudio (Piper pt_PT)
+      - name: Sintetizar audio por cena (Kokoro TTS)
         run: |
-          for f in scenes/scene_*.txt; do
-            piper --model /tmp/piper-voice/voice.onnx \
-                  --config /tmp/piper-voice/voice.onnx.json \
-                  --output_file "${f%.txt}.wav" < "$f"
-            echo "OK: ${f%.txt}.wav"
-          done
-          ls -lh scenes/*.wav
+          python3 /dev/stdin <<PYEOF
+          import pathlib, sys, unicodedata
+          import numpy as np
+          import soundfile as sf
+          from kokoro_onnx import Kokoro
 
-      - name: Medir durações dos WAVs
+          MODEL  = "/tmp/kokoro-models/kokoro-v1.0.onnx"
+          VOICES = "/tmp/kokoro-models/voices-v1.0.bin"
+          VOICE  = "pm_alex"
+          LANG   = "pt-br"
+
+          kokoro = Kokoro(MODEL, VOICES)
+
+          def sanitizar(texto):
+              texto = unicodedata.normalize("NFC", texto)
+              sub = {
+                  0x2018:"'", 0x2019:"'", 0x201C:'"', 0x201D:'"',
+                  0x2013:"-", 0x2014:"-", 0x00AD:"", 0x00A0:" ",
+                  0x2026:"...", 0x2022:"-",
+              }
+              return "".join(
+                  sub.get(ord(c), c) for c in texto
+                  if not (unicodedata.category(c).startswith("C") and c not in "\n\r\t")
+                  and ord(c) <= 0xFFFF
+              )
+
+          cenas = sorted(pathlib.Path("scenes").glob("scene_*.txt"))
+          erros = []
+          for cena in cenas:
+              texto = sanitizar(cena.read_text(encoding="utf-8"))
+              wav = cena.with_suffix(".wav")
+              print(f"Sintetizar: {cena.name}")
+              try:
+                  samples, sr = kokoro.create(texto, voice=VOICE, speed=1.0, lang=LANG)
+                  sf.write(str(wav), samples, sr)
+                  print(f"  OK: {wav.stat().st_size} bytes")
+              except Exception as e:
+                  print(f"  ERRO: {e}", file=sys.stderr)
+                  erros.append(cena.name)
+
+          if erros:
+              print(f"Falharam: {erros}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Todas as {len(cenas)} cenas sintetizadas.")
+          PYEOF
+
+      - name: Medir duracoes dos WAVs
         run: |
-          python3 - <<'EOF'
+          python3 /dev/stdin <<PYEOF
           import subprocess, json, pathlib
 
-          wavs = sorted(pathlib.Path('scenes').glob('scene_*.wav'))
-          meta = json.loads(pathlib.Path('scenes/meta.json').read_text())
+          wavs = sorted(pathlib.Path("scenes").glob("scene_*.wav"))
+          meta = json.loads(pathlib.Path("scenes/meta.json").read_text())
           fps = 30
 
           for i, wav in enumerate(wavs):
               dur = float(subprocess.check_output([
-                  'ffprobe','-v','error','-show_entries','format=duration',
-                  '-of','default=noprint_wrappers=1:nokey=1', str(wav)
+                  "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                  "-of", "default=noprint_wrappers=1:nokey=1", str(wav)
               ]).strip())
-              meta[i]['dur_sec'] = dur
-              meta[i]['dur_frames'] = max(30, int(dur * fps) + 15)  # +15 frames de margem
+              meta[i]["dur_sec"] = dur
+              meta[i]["dur_frames"] = max(30, int(dur * fps) + 15)
 
-          pathlib.Path('scenes/meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-          total = sum(m['dur_sec'] for m in meta)
-          print(f'Duração total: {total:.1f}s = {int(total//60)}m{int(total%60)}s')
-          EOF
+          pathlib.Path("scenes/meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
+          total = sum(m["dur_sec"] for m in meta)
+          print(f"Duracao total: {total:.1f}s")
+          PYEOF
 
-      - name: Instalar Remotion
+      - name: Gerar slides HTML por cena (local SVG rico)
         run: |
-          cd remotion
-          npm install --prefer-offline --no-audit --no-fund 2>/dev/null || npm install
-          echo "Remotion instalado"
+          python3 /dev/stdin <<PYEOF
+          import json, pathlib, html as htmllib
 
-      - name: Gerar props.json para Remotion
-        run: |
-          python3 - <<'EOF'
-          import json, pathlib
+          meta = json.loads(pathlib.Path("scenes/meta.json").read_text())
+          total = len(meta)
 
-          meta = json.loads(pathlib.Path('scenes/meta.json').read_text())
-          fps = 30
+          SHAPES = [
+              lambda bg, ac, a2: f'<circle cx="960" cy="200" r="260" fill="{ac}" opacity="0.15"/><circle cx="1100" cy="380" r="180" fill="{a2}" opacity="0.20"/><circle cx="880" cy="420" r="120" fill="{ac}" opacity="0.10"/>',
+              lambda bg, ac, a2: f'<polygon points="1000,80 1120,150 1120,290 1000,360 880,290 880,150" fill="none" stroke="{ac}" stroke-width="3" opacity="0.5"/><polygon points="1050,160 1130,205 1130,295 1050,340 970,295 970,205" fill="{a2}" opacity="0.15"/><circle cx="1050" cy="250" r="50" fill="{ac}" opacity="0.3"/>',
+              lambda bg, ac, a2: f'<polygon points="960,60 1180,420 740,420" fill="none" stroke="{ac}" stroke-width="2" opacity="0.4"/><polygon points="960,140 1100,380 820,380" fill="{a2}" opacity="0.12"/><circle cx="960" cy="250" r="60" fill="{ac}" opacity="0.25"/>',
+              lambda bg, ac, a2: f'<rect x="930" y="80" width="60" height="340" rx="10" fill="{ac}" opacity="0.25"/><rect x="800" y="210" width="320" height="60" rx="10" fill="{a2}" opacity="0.25"/><circle cx="960" cy="250" r="80" fill="{ac}" opacity="0.15"/>',
+              lambda bg, ac, a2: f'<path d="M800,150 Q960,50 1120,150 Q960,250 800,150Z" fill="{ac}" opacity="0.2"/><path d="M800,300 Q960,200 1120,300 Q960,400 800,300Z" fill="{a2}" opacity="0.2"/><circle cx="960" cy="260" r="55" fill="{ac}" opacity="0.3"/>',
+          ]
 
-          scenes_props = []
+          ACC2 = ["#38bdf8", "#a3e635", "#fb923c", "#f472b6", "#34d399", "#c084fc", "#fbbf24", "#60a5fa"]
+
+          scenes_path = pathlib.Path("scenes")
           for i, m in enumerate(meta):
-              wav_abs = str(pathlib.Path(f'scenes/scene_{i:03d}.wav').resolve())
-              scenes_props.append({
-                  "texto":        "",
-                  "titulo":       m.get('titulo', f'Cena {i+1}'),
-                  "icone":        m.get('icone', '🔬'),
-                  "corFundo":     m.get('cor_fundo', '#0e1116'),
-                  "corAcc":       m.get('cor_acc', '#5eead4'),
-                  "tipo":         m.get('tipo', 'intro'),
-                  "palavrasChave": m.get('palavras_chave', []),
-                  "audioSrc":     wav_abs,
-                  "durFrames":    m.get('dur_frames', 90),
-              })
+              bg  = m.get("cor_fundo", "#0e1116")
+              acc = m.get("cor_acc", "#5eead4")
+              a2  = ACC2[i % len(ACC2)]
+              icone = m.get("icone", "🔬")
+              titulo = htmllib.escape(m.get("titulo", f"Cena {i+1}"))
+              palavras = m.get("palavras_chave", [])
+              texto = m.get("texto", "")
+              pct = round((i + 1) / total * 100)
+              shape = SHAPES[i % len(SHAPES)](bg, acc, a2)
 
-          total_frames = sum(s['durFrames'] for s in scenes_props)
-          props = {"scenes": scenes_props, "totalFrames": total_frames}
+              linhas = []
+              linha = []
+              for palavra in texto.split():
+                  linha.append(palavra)
+                  if len(" ".join(linha)) > 55:
+                      linhas.append(" ".join(linha[:-1]))
+                      linha = [palavra]
+              if linha:
+                  linhas.append(" ".join(linha))
+              linhas = linhas[:4]
 
-          pathlib.Path('remotion/props.json').write_text(json.dumps(props, ensure_ascii=False, indent=2))
-          print(f'props.json gerado: {len(scenes_props)} cenas, {total_frames} frames ({total_frames//fps}s)')
-          EOF
+              texto_svg = ""
+              for j, l in enumerate(linhas):
+                  texto_svg += f'<text x="80" y="{460 + j*46}" font-size="26" fill="#f8f8f8" opacity="0.85" font-family="Arial,sans-serif">{htmllib.escape(l)}</text>\n'
 
-      - name: Render Remotion → vídeo final
+              tags_svg = ""
+              for j, kw in enumerate(palavras[:4]):
+                  tx = 80 + j * 200
+                  tags_svg += f'<rect x="{tx}" y="390" width="180" height="36" rx="18" fill="{acc}" opacity="0.25"/>'
+                  tags_svg += f'<text x="{tx+90}" y="413" font-size="16" fill="{acc}" text-anchor="middle" font-family="Arial,sans-serif">{htmllib.escape(kw)}</text>\n'
+
+              html_content = f"""<!doctype html>
+          <html><head><meta charset="utf-8">
+          <style>*{{margin:0;padding:0;box-sizing:border-box}}body{{width:1280px;height:720px;overflow:hidden;background:{bg}}}svg{{position:absolute;top:0;left:0}}</style>
+          </head><body>
+          <svg width="1280" height="720" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="g{i}" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" style="stop-color:{bg};stop-opacity:1"/>
+                <stop offset="100%" style="stop-color:{acc}22;stop-opacity:1"/>
+              </linearGradient>
+              <linearGradient id="b{i}" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" style="stop-color:{acc};stop-opacity:1"/>
+                <stop offset="100%" style="stop-color:{a2};stop-opacity:1"/>
+              </linearGradient>
+            </defs>
+            <rect width="1280" height="720" fill="url(#g{i})"/>
+            {shape}
+            <rect x="40" y="80" width="6" height="380" rx="3" fill="url(#b{i})" opacity="0.9"/>
+            <text x="80" y="130" font-size="16" fill="{acc}" font-family="Arial,sans-serif" font-weight="bold" letter-spacing="4">CENA {i+1} / {total}</text>
+            <text x="80" y="210" font-size="52" font-family="serif">{icone}</text>
+            <text x="150" y="210" font-size="34" fill="#f8f8f8" font-family="Arial,sans-serif" font-weight="bold">{titulo}</text>
+            <line x1="80" y1="230" x2="720" y2="230" stroke="{acc}" stroke-width="1.5" opacity="0.4"/>
+            {tags_svg}
+            {texto_svg}
+            <rect x="0" y="700" width="1280" height="20" fill="{bg}"/>
+            <rect x="0" y="700" width="{pct * 1280 // 100}" height="20" fill="url(#b{i})" opacity="0.85"/>
+            <text x="10" y="715" font-size="13" fill="#f8f8f8" font-family="Arial,sans-serif">{pct}%</text>
+          </svg>
+          </body></html>"""
+
+              (scenes_path / f"scene_{i:03d}.html").write_text(html_content, encoding="utf-8")
+              print(f"  Slide {i+1}/{total} OK")
+
+          print("Todos os slides gerados.")
+          PYEOF
+
+      - name: Instalar Playwright e Chromium
         run: |
-          cd remotion
-          TOTAL=$(node -e "const p=require('./props.json');console.log(p.totalFrames)")
-          echo "Total frames: $TOTAL"
-          npx remotion render \
-            src/index.tsx \
-            MedVideo \
-            ../final.mp4 \
-            --props=props.json \
-            --frames=0-$((TOTAL-1)) \
-            --concurrency=2 \
-            --image-format=jpeg \
-            --jpeg-quality=85 \
-            --codec=h264 \
-            --crf=22
-          ls -lh ../final.mp4
+          npm init -y >/dev/null
+          npm install playwright
+          npx playwright install --with-deps chromium
 
-      - name: Upload do vídeo
+      - name: Renderizar slides HTML para PNG
+        run: |
+          cat > render.js << 'JSEOF'
+          const { chromium } = require('playwright');
+          const fs = require('fs');
+          (async () => {
+            const files = fs.readdirSync('scenes').filter(f => f.endsWith('.html')).sort();
+            const browser = await chromium.launch();
+            const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+            for (const f of files) {
+              await page.goto('file://' + process.cwd() + '/scenes/' + f);
+              await page.waitForTimeout(500);
+              const out = 'scenes/' + f.replace('.html', '.png');
+              await page.screenshot({ path: out });
+              console.log('OK:', out);
+            }
+            await browser.close();
+          })();
+          JSEOF
+          node render.js
+          ls -lh scenes/*.png
+
+      - name: Gerar lista FFmpeg e montar video
+        run: |
+          python3 /dev/stdin <<PYEOF
+          import subprocess, json, pathlib
+          wavs = sorted(pathlib.Path("scenes").glob("scene_*.wav"))
+          if not wavs:
+              raise RuntimeError("Sem WAV!")
+          lines = []
+          total = 0.0
+          for wav in wavs:
+              dur = float(subprocess.check_output([
+                  "ffprobe","-v","error","-show_entries","format=duration",
+                  "-of","default=noprint_wrappers=1:nokey=1", str(wav)
+              ]).strip())
+              total += dur
+              png = wav.with_suffix(".png").name
+              lines += [f"file 'scenes/{png}'", f"duration {dur:.3f}"]
+          lines.append(f"file 'scenes/{wavs[-1].with_suffix('.png').name}'")
+          pathlib.Path("concat.txt").write_text("\n".join(lines))
+          pathlib.Path("audio_concat.txt").write_text(
+              "".join(f"file '{w.resolve()}'\n" for w in wavs)
+          )
+          print(f"Total: {total:.1f}s")
+          PYEOF
+
+          ffmpeg -y -f concat -safe 0 -i audio_concat.txt -c copy narration.wav
+          ffmpeg -y \
+            -f concat -safe 0 -i concat.txt \
+            -i narration.wav \
+            -c:v libx264 -preset medium -crf 22 -pix_fmt yuv420p \
+            -c:a aac -b:a 128k -shortest -movflags +faststart \
+            final.mp4
+          ls -lh final.mp4
+
+      - name: Upload do video
         uses: actions/upload-artifact@v4
         with:
           name: video-remotion-premium
