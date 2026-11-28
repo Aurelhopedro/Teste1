@@ -1,4 +1,4 @@
-import subprocess, pathlib, sys, os
+import subprocess, pathlib, sys
 
 wavs = sorted(pathlib.Path("scenes").glob("scene_*.wav"))
 if not wavs:
@@ -18,7 +18,6 @@ for wav in wavs:
     lines.append("file 'scenes/" + png + "'")
     lines.append("duration " + "{:.3f}".format(dur))
 
-# FFmpeg precisa de um ultimo file duplicado para o concat de imagens
 lines.append("file 'scenes/" + wavs[-1].with_suffix(".png").name + "'")
 pathlib.Path("concat.txt").write_text("\n".join(lines))
 
@@ -35,13 +34,15 @@ subprocess.run([
     "-i", "audio_concat.txt", "-c", "copy", "narration.wav"
 ], check=True)
 
-# Montar video
+# Montar video forcando 1280x720 e 30fps
 subprocess.run([
     "ffmpeg", "-y",
     "-f", "concat", "-safe", "0", "-i", "concat.txt",
     "-i", "narration.wav",
+    "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black",
     "-c:v", "libx264", "-preset", "medium", "-crf", "22",
     "-pix_fmt", "yuv420p",
+    "-r", "30",
     "-c:a", "aac", "-b:a", "128k",
     "-shortest", "-movflags", "+faststart",
     "final.mp4"
