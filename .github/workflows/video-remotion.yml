@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  models: read
 
 jobs:
   build:
@@ -35,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg espeak-ng
-          pip install "kokoro-onnx>=0.4.0" soundfile numpy requests --quiet
+          pip install "kokoro-onnx>=0.4.0" soundfile numpy --quiet
 
       - name: Cache modelos Kokoro
         uses: actions/cache@v4
@@ -46,7 +45,7 @@ jobs:
       - name: Descarregar modelos Kokoro
         run: |
           mkdir -p /tmp/kokoro-models
-          python3 /dev/stdin <<PYEOF
+          python3 /dev/stdin <<'PYEOF'
           import pathlib, urllib.request, sys
           BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
           files = {
@@ -93,9 +92,9 @@ jobs:
           scenes = [s.strip() for s in re.split(r"\n\s*\n", text) if s.strip()]
           pathlib.Path("scenes").mkdir(exist_ok=True)
           for i, s in enumerate(scenes):
-              pathlib.Path(f"scenes/scene_{i:03d}.txt").write_text(s, encoding="utf-8")
-              print(f"Cena {i:03d}: {s[:60]}")
-          print(f"Total: {len(scenes)} cenas")
+              pathlib.Path("scenes/scene_{:03d}.txt".format(i)).write_text(s, encoding="utf-8")
+              print("Cena {:03d}: {}".format(i, s[:60]))
+          print("Total: {} cenas".format(len(scenes)))
           pathlib.Path("scenes/total.txt").write_text(str(len(scenes)))
           PYEOF
 
@@ -104,16 +103,16 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 /dev/stdin <<PYEOF
-          import os, json, pathlib, urllib.request, urllib.error
+          import os, json, pathlib, urllib.request
 
           PALETAS = {
-              "intro":        ["#0a1628", "#5eead4"],
-              "passos":       ["#0f1923", "#818cf8"],
-              "comparacao":   ["#120a28", "#c084fc"],
-              "formula":      ["#0a1a10", "#34d399"],
-              "valores":      ["#1a100a", "#fb923c"],
-              "exemplo":      ["#0a0f1a", "#60a5fa"],
-              "encerramento": ["#0a1628", "#5eead4"],
+              "intro":        ["#0a1628", "#5eead4", "#38bdf8"],
+              "passos":       ["#0f1923", "#818cf8", "#c084fc"],
+              "comparacao":   ["#120a28", "#c084fc", "#e879f9"],
+              "formula":      ["#0a1a10", "#34d399", "#22d3ee"],
+              "valores":      ["#1a100a", "#fb923c", "#fbbf24"],
+              "exemplo":      ["#0a0f1a", "#60a5fa", "#818cf8"],
+              "encerramento": ["#0a1628", "#5eead4", "#34d399"],
           }
 
           api_key = os.environ.get("GEMINI_API_KEY", "")
@@ -123,14 +122,12 @@ jobs:
           for i, f in enumerate(scenes):
               texto = f.read_text(encoding="utf-8")
               info = None
-
               if api_key:
                   try:
                       prompt = (
-                          "Analisa esta cena de video educativo medico e responde APENAS com JSON valido:\n"
+                          "Analisa esta cena de video educativo e responde APENAS com JSON valido sem markdown:\n"
                           + texto + "\n\n"
-                          + '{"titulo":"titulo curto max 5 palavras",'
-                          + '"icone":"emoji medico cientifico",'
+                          + '{"titulo":"titulo curto max 5 palavras","icone":"emoji relevante",'
                           + '"tipo":"intro|passos|formula|comparacao|exemplo|valores|encerramento",'
                           + '"palavras_chave":["t1","t2","t3"]}'
                       )
@@ -143,39 +140,34 @@ jobs:
                       with urllib.request.urlopen(req, timeout=30) as resp:
                           data = json.loads(resp.read())
                       raw = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                      raw = raw.strip("`").replace("json\n", "").strip()
+                      raw = raw.strip("`").replace("json\n", "").replace("json", "").strip()
                       info = json.loads(raw)
-                      print(f"Cena {i+1}: [{info.get('tipo','?')}] {info.get('titulo','?')} {info.get('icone','')}")
+                      print("Cena {}: [{}] {} {}".format(i+1, info.get("tipo","?"), info.get("titulo","?"), info.get("icone","")))
                   except Exception as e:
-                      print(f"Gemini falhou cena {i+1}: {e}")
+                      print("Gemini falhou cena {}: {}".format(i+1, e))
                       info = None
               else:
-                  print(f"Sem GEMINI_API_KEY - usando fallback para cena {i+1}")
+                  print("Sem GEMINI_API_KEY - fallback cena {}".format(i+1))
 
               if not info:
-                  info = {
-                      "titulo": texto[:40],
-                      "icone": "🔬",
-                      "tipo": "intro",
-                      "palavras_chave": []
-                  }
+                  info = {"titulo": texto[:35], "icone": "🔬", "tipo": "intro", "palavras_chave": []}
 
               tipo = info.get("tipo", "intro")
-              cores = PALETAS.get(tipo, ["#0e1116", "#5eead4"])
+              cores = PALETAS.get(tipo, ["#0e1116", "#5eead4", "#38bdf8"])
               info["cor_fundo"] = cores[0]
-              info["cor_acc"] = cores[1]
-              info["texto"] = texto
+              info["cor_acc"]   = cores[1]
+              info["cor_acc2"]  = cores[2]
+              info["texto"]     = texto
               meta.append(info)
 
           pathlib.Path("scenes/meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-          print(f"meta.json gerado: {len(meta)} cenas")
+          print("meta.json gerado: {} cenas".format(len(meta)))
           PYEOF
 
       - name: Sintetizar audio por cena (Kokoro TTS)
         run: |
-          python3 /dev/stdin <<PYEOF
+          python3 /dev/stdin <<'PYEOF'
           import pathlib, sys, unicodedata
-          import numpy as np
           import soundfile as sf
           from kokoro_onnx import Kokoro
 
@@ -204,75 +196,51 @@ jobs:
           for cena in cenas:
               texto = sanitizar(cena.read_text(encoding="utf-8"))
               wav = cena.with_suffix(".wav")
-              print(f"Sintetizar: {cena.name}")
+              print("Sintetizar: " + cena.name)
               try:
                   samples, sr = kokoro.create(texto, voice=VOICE, speed=1.0, lang=LANG)
                   sf.write(str(wav), samples, sr)
-                  print(f"  OK: {wav.stat().st_size} bytes")
+                  print("  OK: " + str(wav.stat().st_size) + " bytes")
               except Exception as e:
-                  print(f"  ERRO: {e}", file=sys.stderr)
+                  print("  ERRO: " + str(e), file=sys.stderr)
                   erros.append(cena.name)
 
           if erros:
-              print(f"Falharam: {erros}", file=sys.stderr)
+              print("Falharam: " + str(erros), file=sys.stderr)
               sys.exit(1)
-          print(f"Todas as {len(cenas)} cenas sintetizadas.")
+          print("Todas as " + str(len(cenas)) + " cenas sintetizadas.")
           PYEOF
 
-      - name: Medir duracoes dos WAVs
+      - name: Gerar slides HTML por cena
         run: |
-          python3 /dev/stdin <<PYEOF
-          import subprocess, json, pathlib
-
-          wavs = sorted(pathlib.Path("scenes").glob("scene_*.wav"))
-          meta = json.loads(pathlib.Path("scenes/meta.json").read_text())
-          fps = 30
-
-          for i, wav in enumerate(wavs):
-              dur = float(subprocess.check_output([
-                  "ffprobe", "-v", "error", "-show_entries", "format=duration",
-                  "-of", "default=noprint_wrappers=1:nokey=1", str(wav)
-              ]).strip())
-              meta[i]["dur_sec"] = dur
-              meta[i]["dur_frames"] = max(30, int(dur * fps) + 15)
-
-          pathlib.Path("scenes/meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-          total = sum(m["dur_sec"] for m in meta)
-          print(f"Duracao total: {total:.1f}s")
-          PYEOF
-
-      - name: Gerar slides HTML por cena (local SVG rico)
-        run: |
-          python3 /dev/stdin <<PYEOF
-          import json, pathlib, html as htmllib
+          python3 /dev/stdin <<'PYEOF'
+          import json, pathlib, html as hl
 
           meta = json.loads(pathlib.Path("scenes/meta.json").read_text())
           total = len(meta)
 
           SHAPES = [
-              lambda bg, ac, a2: f'<circle cx="960" cy="200" r="260" fill="{ac}" opacity="0.15"/><circle cx="1100" cy="380" r="180" fill="{a2}" opacity="0.20"/><circle cx="880" cy="420" r="120" fill="{ac}" opacity="0.10"/>',
-              lambda bg, ac, a2: f'<polygon points="1000,80 1120,150 1120,290 1000,360 880,290 880,150" fill="none" stroke="{ac}" stroke-width="3" opacity="0.5"/><polygon points="1050,160 1130,205 1130,295 1050,340 970,295 970,205" fill="{a2}" opacity="0.15"/><circle cx="1050" cy="250" r="50" fill="{ac}" opacity="0.3"/>',
-              lambda bg, ac, a2: f'<polygon points="960,60 1180,420 740,420" fill="none" stroke="{ac}" stroke-width="2" opacity="0.4"/><polygon points="960,140 1100,380 820,380" fill="{a2}" opacity="0.12"/><circle cx="960" cy="250" r="60" fill="{ac}" opacity="0.25"/>',
-              lambda bg, ac, a2: f'<rect x="930" y="80" width="60" height="340" rx="10" fill="{ac}" opacity="0.25"/><rect x="800" y="210" width="320" height="60" rx="10" fill="{a2}" opacity="0.25"/><circle cx="960" cy="250" r="80" fill="{ac}" opacity="0.15"/>',
-              lambda bg, ac, a2: f'<path d="M800,150 Q960,50 1120,150 Q960,250 800,150Z" fill="{ac}" opacity="0.2"/><path d="M800,300 Q960,200 1120,300 Q960,400 800,300Z" fill="{a2}" opacity="0.2"/><circle cx="960" cy="260" r="55" fill="{ac}" opacity="0.3"/>',
+              '<circle cx="960" cy="200" r="260" fill="{ac}" opacity="0.15"/><circle cx="1100" cy="380" r="180" fill="{a2}" opacity="0.20"/>',
+              '<polygon points="1000,80 1120,150 1120,290 1000,360 880,290 880,150" fill="none" stroke="{ac}" stroke-width="3" opacity="0.5"/><circle cx="1050" cy="250" r="80" fill="{a2}" opacity="0.15"/>',
+              '<polygon points="960,60 1180,420 740,420" fill="none" stroke="{ac}" stroke-width="2" opacity="0.4"/><circle cx="960" cy="250" r="70" fill="{a2}" opacity="0.20"/>',
+              '<rect x="930" y="80" width="60" height="340" rx="10" fill="{ac}" opacity="0.25"/><rect x="800" y="210" width="320" height="60" rx="10" fill="{a2}" opacity="0.25"/>',
+              '<path d="M800,150 Q960,50 1120,150 Q960,250 800,150Z" fill="{ac}" opacity="0.2"/><path d="M800,300 Q960,200 1120,300 Q960,400 800,300Z" fill="{a2}" opacity="0.2"/>',
           ]
 
-          ACC2 = ["#38bdf8", "#a3e635", "#fb923c", "#f472b6", "#34d399", "#c084fc", "#fbbf24", "#60a5fa"]
-
-          scenes_path = pathlib.Path("scenes")
           for i, m in enumerate(meta):
-              bg  = m.get("cor_fundo", "#0e1116")
-              acc = m.get("cor_acc", "#5eead4")
-              a2  = ACC2[i % len(ACC2)]
+              bg    = m.get("cor_fundo", "#0e1116")
+              acc   = m.get("cor_acc",   "#5eead4")
+              a2    = m.get("cor_acc2",  "#38bdf8")
               icone = m.get("icone", "🔬")
-              titulo = htmllib.escape(m.get("titulo", f"Cena {i+1}"))
+              titulo = hl.escape(m.get("titulo", "Cena " + str(i+1)))
               palavras = m.get("palavras_chave", [])
-              texto = m.get("texto", "")
-              pct = round((i + 1) / total * 100)
-              shape = SHAPES[i % len(SHAPES)](bg, acc, a2)
+              texto  = m.get("texto", "")
+              pct    = round((i + 1) / total * 100)
+              shape  = SHAPES[i % len(SHAPES)].replace("{ac}", acc).replace("{a2}", a2)
+              bar_w  = pct * 1280 // 100
 
               linhas = []
-              linha = []
+              linha  = []
               for palavra in texto.split():
                   linha.append(palavra)
                   if len(" ".join(linha)) > 55:
@@ -284,46 +252,46 @@ jobs:
 
               texto_svg = ""
               for j, l in enumerate(linhas):
-                  texto_svg += f'<text x="80" y="{460 + j*46}" font-size="26" fill="#f8f8f8" opacity="0.85" font-family="Arial,sans-serif">{htmllib.escape(l)}</text>\n'
+                  y = 460 + j * 46
+                  texto_svg += '<text x="80" y="' + str(y) + '" font-size="26" fill="#f0f0f0" opacity="0.85" font-family="Arial,sans-serif">' + hl.escape(l) + '</text>\n'
 
               tags_svg = ""
               for j, kw in enumerate(palavras[:4]):
-                  tx = 80 + j * 200
-                  tags_svg += f'<rect x="{tx}" y="390" width="180" height="36" rx="18" fill="{acc}" opacity="0.25"/>'
-                  tags_svg += f'<text x="{tx+90}" y="413" font-size="16" fill="{acc}" text-anchor="middle" font-family="Arial,sans-serif">{htmllib.escape(kw)}</text>\n'
+                  tx = 80 + j * 185
+                  tags_svg += '<rect x="' + str(tx) + '" y="395" width="170" height="34" rx="17" fill="' + acc + '" opacity="0.25"/>'
+                  tags_svg += '<text x="' + str(tx+85) + '" y="417" font-size="15" fill="' + acc + '" text-anchor="middle" font-family="Arial,sans-serif">' + hl.escape(kw) + '</text>\n'
 
-              html_content = f"""<!doctype html>
-          <html><head><meta charset="utf-8">
-          <style>*{{margin:0;padding:0;box-sizing:border-box}}body{{width:1280px;height:720px;overflow:hidden;background:{bg}}}svg{{position:absolute;top:0;left:0}}</style>
-          </head><body>
-          <svg width="1280" height="720" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="g{i}" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" style="stop-color:{bg};stop-opacity:1"/>
-                <stop offset="100%" style="stop-color:{acc}22;stop-opacity:1"/>
-              </linearGradient>
-              <linearGradient id="b{i}" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" style="stop-color:{acc};stop-opacity:1"/>
-                <stop offset="100%" style="stop-color:{a2};stop-opacity:1"/>
-              </linearGradient>
-            </defs>
-            <rect width="1280" height="720" fill="url(#g{i})"/>
-            {shape}
-            <rect x="40" y="80" width="6" height="380" rx="3" fill="url(#b{i})" opacity="0.9"/>
-            <text x="80" y="130" font-size="16" fill="{acc}" font-family="Arial,sans-serif" font-weight="bold" letter-spacing="4">CENA {i+1} / {total}</text>
-            <text x="80" y="210" font-size="52" font-family="serif">{icone}</text>
-            <text x="150" y="210" font-size="34" fill="#f8f8f8" font-family="Arial,sans-serif" font-weight="bold">{titulo}</text>
-            <line x1="80" y1="230" x2="720" y2="230" stroke="{acc}" stroke-width="1.5" opacity="0.4"/>
-            {tags_svg}
-            {texto_svg}
-            <rect x="0" y="700" width="1280" height="20" fill="{bg}"/>
-            <rect x="0" y="700" width="{pct * 1280 // 100}" height="20" fill="url(#b{i})" opacity="0.85"/>
-            <text x="10" y="715" font-size="13" fill="#f8f8f8" font-family="Arial,sans-serif">{pct}%</text>
-          </svg>
-          </body></html>"""
+              html = (
+                  "<!doctype html><html><head><meta charset=\"utf-8\">"
+                  "<style>*{margin:0;padding:0;box-sizing:border-box}"
+                  "body{width:1280px;height:720px;overflow:hidden;background:" + bg + "}"
+                  "svg{position:absolute;top:0;left:0}</style></head><body>"
+                  "<svg width=\"1280\" height=\"720\" xmlns=\"http://www.w3.org/2000/svg\">"
+                  "<defs>"
+                  "<linearGradient id=\"g\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"100%\">"
+                  "<stop offset=\"0%\" style=\"stop-color:" + bg + ";stop-opacity:1\"/>"
+                  "<stop offset=\"100%\" style=\"stop-color:" + acc + "22;stop-opacity:1\"/>"
+                  "</linearGradient>"
+                  "<linearGradient id=\"b\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"0%\">"
+                  "<stop offset=\"0%\" style=\"stop-color:" + acc + ";stop-opacity:1\"/>"
+                  "<stop offset=\"100%\" style=\"stop-color:" + a2 + ";stop-opacity:1\"/>"
+                  "</linearGradient></defs>"
+                  "<rect width=\"1280\" height=\"720\" fill=\"url(#g)\"/>"
+                  + shape +
+                  "<rect x=\"40\" y=\"80\" width=\"6\" height=\"380\" rx=\"3\" fill=\"url(#b)\" opacity=\"0.9\"/>"
+                  "<text x=\"80\" y=\"128\" font-size=\"15\" fill=\"" + acc + "\" font-family=\"Arial,sans-serif\" font-weight=\"bold\" letter-spacing=\"4\">CENA " + str(i+1) + " / " + str(total) + "</text>"
+                  "<text x=\"80\" y=\"210\" font-size=\"56\" font-family=\"serif\">" + icone + "</text>"
+                  "<text x=\"150\" y=\"210\" font-size=\"32\" fill=\"#f8f8f8\" font-family=\"Arial,sans-serif\" font-weight=\"bold\">" + titulo + "</text>"
+                  "<line x1=\"80\" y1=\"228\" x2=\"720\" y2=\"228\" stroke=\"" + acc + "\" stroke-width=\"1.5\" opacity=\"0.4\"/>"
+                  + tags_svg + texto_svg +
+                  "<rect x=\"0\" y=\"700\" width=\"1280\" height=\"20\" fill=\"" + bg + "\"/>"
+                  "<rect x=\"0\" y=\"700\" width=\"" + str(bar_w) + "\" height=\"20\" fill=\"url(#b)\" opacity=\"0.85\"/>"
+                  "<text x=\"10\" y=\"715\" font-size=\"12\" fill=\"#f0f0f0\" font-family=\"Arial,sans-serif\">" + str(pct) + "%</text>"
+                  "</svg></body></html>"
+              )
 
-              (scenes_path / f"scene_{i:03d}.html").write_text(html_content, encoding="utf-8")
-              print(f"  Slide {i+1}/{total} OK")
+              pathlib.Path("scenes/scene_{:03d}.html".format(i)).write_text(html, encoding="utf-8")
+              print("  Slide " + str(i+1) + "/" + str(total) + " OK")
 
           print("Todos os slides gerados.")
           PYEOF
@@ -356,10 +324,10 @@ jobs:
           node render.js
           ls -lh scenes/*.png
 
-      - name: Gerar lista FFmpeg e montar video
+      - name: Montar video final com FFmpeg
         run: |
-          python3 /dev/stdin <<PYEOF
-          import subprocess, json, pathlib
+          python3 /dev/stdin <<'PYEOF'
+          import subprocess, pathlib
           wavs = sorted(pathlib.Path("scenes").glob("scene_*.wav"))
           if not wavs:
               raise RuntimeError("Sem WAV!")
@@ -372,13 +340,14 @@ jobs:
               ]).strip())
               total += dur
               png = wav.with_suffix(".png").name
-              lines += [f"file 'scenes/{png}'", f"duration {dur:.3f}"]
-          lines.append(f"file 'scenes/{wavs[-1].with_suffix('.png').name}'")
+              lines.append("file 'scenes/" + png + "'")
+              lines.append("duration " + "{:.3f}".format(dur))
+          lines.append("file 'scenes/" + wavs[-1].with_suffix(".png").name + "'")
           pathlib.Path("concat.txt").write_text("\n".join(lines))
           pathlib.Path("audio_concat.txt").write_text(
-              "".join(f"file '{w.resolve()}'\n" for w in wavs)
+              "".join("file '" + str(w.resolve()) + "'\n" for w in wavs)
           )
-          print(f"Total: {total:.1f}s")
+          print("Total: {:.1f}s".format(total))
           PYEOF
 
           ffmpeg -y -f concat -safe 0 -i audio_concat.txt -c copy narration.wav
